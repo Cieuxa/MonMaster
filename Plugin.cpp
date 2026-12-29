@@ -75,7 +75,13 @@ public:
     }
 
     void releaseResources() override { analysisRunning.store(false); }
-    void reset() override { analysisRunning.store(false); analysisProgress.store(0.0f); }
+    void reset() override
+    {
+        bassStateL = bassStateR = airStateL = airStateR = 0.0f;
+        compressorEnvelope = 0.0f;
+        analysisRunning.store(false);
+        analysisProgress.store(0.0f);
+    }
     void requestAnalysis() { analysisRequested.store(true); }
 
     void processBlock(AudioBuffer<float>& buffer, MidiBuffer&) override
@@ -107,6 +113,12 @@ public:
         double inSum = 0.0, outSum = 0.0, corrLR = 0.0, corrLL = 0.0, corrRR = 0.0;
         float inPk = 0.0f, outPk = 0.0f;
         const float lowCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 150.0f / (float)sampleRate);
+        const float bassCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 110.0f / (float)sampleRate);
+        const float airCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 10500.0f / (float)sampleRate);
+        const float compressorAttack = std::exp(-1.0f / (0.010f * (float)sampleRate));
+        const float compressorRelease = std::exp(-1.0f / (0.120f * (float)sampleRate));
+        const float bassGain = Decibels::decibelsToGain(bassDb);
+        const float airGain = Decibels::decibelsToGain(airDb);
 
         for (int i = 0; i < samples; ++i)
         {
@@ -140,25 +152,21 @@ public:
             if (!bypassed)
             {
                 left *= inputGain; right *= inputGain;
-                const float bassCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 110.0f / (float)sampleRate);
-                const float airCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 10500.0f / (float)sampleRate);
                 bassStateL += bassCoefficient * (left - bassStateL);
                 airStateL += airCoefficient * (left - airStateL);
-                left += bassStateL * (Decibels::decibelsToGain(bassDb) - 1.0f);
-                left += (left - airStateL) * (Decibels::decibelsToGain(airDb) - 1.0f);
+                left += bassStateL * (bassGain - 1.0f);
+                left += (left - airStateL) * (airGain - 1.0f);
                 if (inputChannels > 1)
                 {
                     bassStateR += bassCoefficient * (right - bassStateR);
                     airStateR += airCoefficient * (right - airStateR);
-                    right += bassStateR * (Decibels::decibelsToGain(bassDb) - 1.0f);
-                    right += (right - airStateR) * (Decibels::decibelsToGain(airDb) - 1.0f);
+                    right += bassStateR * (bassGain - 1.0f);
+                    right += (right - airStateR) * (airGain - 1.0f);
                 }
                 if (glue > 0.0001f)
                 {
                     const float detector = jmax(std::abs(left), std::abs(right));
-                    const float attack = std::exp(-1.0f / (0.010f * (float)sampleRate));
-                    const float release = std::exp(-1.0f / (0.120f * (float)sampleRate));
-                    const float coefficient = detector > compressorEnvelope ? attack : release;
+                    const float coefficient = detector > compressorEnvelope ? compressorAttack : compressorRelease;
                     compressorEnvelope = detector + coefficient * (compressorEnvelope - detector);
                     const float detectorDb = Decibels::gainToDecibels(jmax(compressorEnvelope, 1.0e-8f));
                     const float overThreshold = jmax(0.0f, detectorDb + 18.0f);
