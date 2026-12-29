@@ -38,7 +38,7 @@ public:
     std::atomic<float> correlation { 1.0f }, analysisProgress { 0.0f };
     std::atomic<bool> analysisRunning { false }, analysisComplete { false }, analysisRequested { false };
     std::atomic<float> analysisRmsDb { -100.0f }, analysisPeakDb { -100.0f };
-    std::atomic<float> analysisLowRatio { 0.0f };
+    std::atomic<float> analysisCrestDb { 0.0f };
 
     Processor()
         : AudioProcessor(BusesProperties()
@@ -67,9 +67,6 @@ public:
     void prepareToPlay(double sr, int) override
     {
         sampleRate = sr;
-        bassStateL = bassStateR = airStateL = airStateR = 0.0f;
-        compressorEnvelope = 0.0f;
-        limiterGain = 1.0f;
         resetAnalysis();
         inputPeak.store(-100.0f); outputPeak.store(-100.0f);
         inputRms.store(-100.0f); outputRms.store(-100.0f);
@@ -78,13 +75,21 @@ public:
     void releaseResources() override { analysisRunning.store(false); }
     void reset() override
     {
-        bassStateL = bassStateR = airStateL = airStateR = 0.0f;
-        compressorEnvelope = 0.0f;
-        limiterGain = 1.0f;
+        resetAnalysis();
+    }
+    void requestAnalysis()
+    {
+        analysisRequested.store(true);
         analysisRunning.store(false);
+        analysisComplete.store(false);
         analysisProgress.store(0.0f);
     }
-    void requestAnalysis() { analysisRequested.store(true); }
+
+    void cancelAnalysis()
+    {
+        analysisRequested.store(false);
+        analysisRunning.store(false);
+    }
 
     void processBlock(AudioBuffer<float>& buffer, MidiBuffer&) override
     {
@@ -95,9 +100,9 @@ public:
 
         if (analysisRequested.exchange(false))
         {
-            analysisSumSquares = analysisLowSquares = 0.0;
+            analysisSumSquares = 0.0;
             analysisSamples = 0;
-            analysisPeakLinear = analysisLowState = 0.0f;
+            analysisPeakLinear = 0.0f;
             analysisProgress.store(0.0f);
             analysisComplete.store(false);
             analysisRunning.store(true);
@@ -105,103 +110,52 @@ public:
 
         const float inputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Input])->load());
         const float outputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Output])->load());
-        const float bassDb = state.getRawParameterValue(ids[Bass])->load();
-        const float airDb = state.getRawParameterValue(ids[Air])->load();
-        const float glue = state.getRawParameterValue(ids[Glue])->load() * 0.01f;
-        const float color = state.getRawParameterValue(ids[Color])->load() * 0.01f;
         const float width = state.getRawParameterValue(ids[Width])->load() * 0.01f;
+        const int analysisTargetSamples = jmax(1, (int)(sampleRate * 8.0));
 
         const bool bypassed = state.getRawParameterValue(ids[Bypass])->load() > 0.5f;
         double inSum = 0.0, outSum = 0.0, corrLR = 0.0, corrLL = 0.0, corrRR = 0.0;
         float inPk = 0.0f, outPk = 0.0f;
-        const float lowCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 150.0f / (float)sampleRate);
-        const float bassCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 110.0f / (float)sampleRate);
-        const float airCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 10500.0f / (float)sampleRate);
-        const float compressorAttack = std::exp(-1.0f / (0.010f * (float)sampleRate));
-        const float compressorRelease = std::exp(-1.0f / (0.120f * (float)sampleRate));
-        const float limiterRelease = std::exp(-1.0f / (0.080f * (float)sampleRate));
-        const float limiterCeiling = Decibels::decibelsToGain(-1.0f);
-        const float bassGain = Decibels::decibelsToGain(bassDb);
-        const float airGain = Decibels::decibelsToGain(airDb);
 
         for (int i = 0; i < samples; ++i)
         {
             float left = inputChannels > 0 ? buffer.getSample(0, i) : 0.0f;
             float right = inputChannels > 1 ? buffer.getSample(1, i) : left;
-            const float mono = 0.5f * (left + right);
             inSum += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right) : (double)left * left;
             inPk = jmax(inPk, std::abs(left), std::abs(right));
 
             if (analysisRunning.load())
             {
                 analysisSumSquares += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right) : (double)left * left;
-                analysisLowState += lowCoefficient * (mono - analysisLowState);
-                analysisLowSquares += (double)analysisLowState * (double)analysisLowState;
                 analysisPeakLinear = jmax(analysisPeakLinear, std::abs(left), std::abs(right));
                 ++analysisSamples;
-                const int targetSamples = jmax(1, (int)(sampleRate * 8.0));
-                if (analysisSamples >= targetSamples)
+                if (analysisSamples >= analysisTargetSamples)
                 {
                     const double mean = analysisSumSquares / (double)analysisSamples;
-                    analysisRmsDb.store(Decibels::gainToDecibels((float)std::sqrt(mean)));
-                    analysisPeakDb.store(Decibels::gainToDecibels(jmax(analysisPeakLinear, 1.0e-9f)));
-                    analysisLowRatio.store((float)(analysisLowSquares / jmax(analysisSumSquares, 1.0e-12)));
+                    const float measuredPeakDb = Decibels::gainToDecibels(jmax(analysisPeakLinear, 1.0e-9f));
+                    const float measuredRmsDb = Decibels::gainToDecibels((float)std::sqrt(mean));
+                    analysisPeakDb.store(measuredPeakDb);
+                    analysisRmsDb.store(measuredRmsDb);
+                    analysisCrestDb.store(measuredPeakDb - measuredRmsDb);
                     analysisProgress.store(1.0f);
                     analysisRunning.store(false);
                     analysisComplete.store(true);
                 }
-                else analysisProgress.store((float)analysisSamples / (float)targetSamples);
             }
 
             if (!bypassed)
             {
-                left *= inputGain; right *= inputGain;
-                const float dryLeft = left;
-                bassStateL += bassCoefficient * (dryLeft - bassStateL);
-                airStateL += airCoefficient * (dryLeft - airStateL);
-                left = dryLeft + bassStateL * (bassGain - 1.0f)
-                    + (dryLeft - airStateL) * (airGain - 1.0f);
-                if (inputChannels > 1)
-                {
-                    const float dryRight = right;
-                    bassStateR += bassCoefficient * (dryRight - bassStateR);
-                    airStateR += airCoefficient * (dryRight - airStateR);
-                    right = dryRight + bassStateR * (bassGain - 1.0f)
-                        + (dryRight - airStateR) * (airGain - 1.0f);
-                }
-                if (glue > 0.0001f)
-                {
-                    const float detector = jmax(std::abs(left), std::abs(right));
-                    const float coefficient = detector > compressorEnvelope ? compressorAttack : compressorRelease;
-                    compressorEnvelope = detector + coefficient * (compressorEnvelope - detector);
-                    const float detectorDb = Decibels::gainToDecibels(jmax(compressorEnvelope, 1.0e-8f));
-                    const float overThreshold = jmax(0.0f, detectorDb + 18.0f);
-                    const float ratio = 1.0f + 3.0f * glue;
-                    const float reductionDb = jmin(12.0f, overThreshold * (1.0f - 1.0f / ratio));
-                    const float gain = Decibels::decibelsToGain(-reductionDb);
-                    left *= gain; right *= gain;
-                }
-                if (color > 0.0001f)
-                {
-                    const float wet = 0.35f * color;
-                    left = left * (1.0f - wet) + (std::tanh(left * 1.5f) / 1.5f) * wet;
-                    right = right * (1.0f - wet) + (std::tanh(right * 1.5f) / 1.5f) * wet;
-                }
+                left *= inputGain;
+                right *= inputGain;
                 if (inputChannels > 1)
                 {
                     const float mid = 0.5f * (left + right);
                     const float side = 0.5f * (left - right) * width;
-                    left = mid + side; right = mid - side;
+                    left = mid + side;
+                    right = mid - side;
                 }
-                left *= outputGain; right *= outputGain;
-                const float samplePeak = jmax(std::abs(left), std::abs(right));
-                const float wantedLimiterGain = samplePeak > limiterCeiling
-                    ? limiterCeiling / samplePeak : 1.0f;
-                limiterGain = wantedLimiterGain < limiterGain
-                    ? wantedLimiterGain
-                    : wantedLimiterGain + limiterRelease * (limiterGain - wantedLimiterGain);
-                left *= limiterGain;
-                right *= limiterGain;
+                left *= outputGain;
+                right *= outputGain;
             }
             outSum += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right) : (double)left * left;
             outPk = jmax(outPk, std::abs(left), std::abs(right));
@@ -209,6 +163,10 @@ public:
             if (inputChannels > 0) buffer.setSample(0, i, left);
             if (inputChannels > 1) buffer.setSample(1, i, right);
         }
+
+        if (analysisRunning.load())
+            analysisProgress.store(jlimit(0.0f, 1.0f,
+                (float)analysisSamples / (float)analysisTargetSamples));
 
         inputRms.store(Decibels::gainToDecibels((float)std::sqrt(inSum / (double)samples)));
         outputRms.store(Decibels::gainToDecibels((float)std::sqrt(outSum / (double)samples)));
@@ -230,15 +188,13 @@ public:
     bool hasEditor() const override { return true; }
 
 private:
-    float bassStateL = 0.0f, bassStateR = 0.0f, airStateL = 0.0f, airStateR = 0.0f;
-    float compressorEnvelope = 0.0f, limiterGain = 1.0f;
-    double sampleRate = 44100.0, analysisSumSquares = 0.0, analysisLowSquares = 0.0;
+    double sampleRate = 44100.0, analysisSumSquares = 0.0;
     int analysisSamples = 0;
-    float analysisPeakLinear = 0.0f, analysisLowState = 0.0f;
+    float analysisPeakLinear = 0.0f;
     void resetAnalysis()
     {
-        analysisSumSquares = analysisLowSquares = 0.0; analysisSamples = 0;
-        analysisPeakLinear = analysisLowState = 0.0f;
+        analysisSumSquares = 0.0; analysisSamples = 0;
+        analysisPeakLinear = 0.0f;
         analysisRunning.store(false); analysisRequested.store(false);
         analysisProgress.store(0.0f); analysisComplete.store(false);
     }
@@ -302,14 +258,15 @@ class Editor final : public AudioProcessorEditor, private Timer
 public:
     explicit Editor(Processor& p) : AudioProcessorEditor(p), processor(p)
     {
-        setSize(820, 720);
+        setSize(920, 760);
         setResizable(true, true);
-        setResizeLimits(720, 640, 1180, 900);
+        setResizeLimits(820, 740, 1280, 980);
 
         configureLabel(brand, "MONMASTER", 19.0f, Colour(0xfff4f1fa), Font::bold);
         configureLabel(subtitle, "MASTERING CONSOLE  /  V1", 9.0f, Colour(0xffad8be3), Font::bold);
         configureLabel(session, "STEREO  •  REAL-TIME MONITORING", 9.0f, Colour(0xffa9a2b3), Font::bold);
         addAndMakeVisible(brand); addAndMakeVisible(subtitle); addAndMakeVisible(session);
+        addAndMakeVisible(input); addAndMakeVisible(width); addAndMakeVisible(output);
         addAndMakeVisible(glue); addAndMakeVisible(color); addAndMakeVisible(bass); addAndMakeVisible(air);
 
         configureSlider(input, " dB", Colour(0xffad8be3), -12.0, 12.0);
@@ -336,23 +293,27 @@ public:
         bypassAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(processor.state, ids[Bypass], bypass);
         addAndMakeVisible(bypass);
 
-        autoMaster.setButtonText("AUTO  /  À VENIR");
+        autoMaster.setButtonText("AUTO  ·  INACTIF");
         autoMaster.setEnabled(false);
         autoMaster.setColour(TextButton::buttonColourId, Colour(0xff3a2634));
         autoMaster.setColour(TextButton::textColourOffId, Colour(0xffbda9b5));
         addAndMakeVisible(autoMaster);
 
-        analyse.setButtonText("ANALYSER LE PASSAGE  ·  8 S");
+        analyse.setButtonText("MESURER LE SIGNAL  ·  8 S");
         analyse.setColour(TextButton::buttonColourId, Colour(0xff3b2b50));
         analyse.setColour(TextButton::textColourOffId, Colour(0xfff4f1fa));
         analyse.onClick = [this]
         {
             processor.requestAnalysis();
-            status.setText("Analyse en cours : lecture du signal d'entrée pendant 8 secondes…", dontSendNotification);
+            analysisWaiting = true;
+            analysisWaitTicks = 0;
+            lastAnalysisProgress = 0.0;
+            status.setText("En attente du signal audio : lance la lecture pendant 8 secondes…", dontSendNotification);
         };
         addAndMakeVisible(analyse);
 
-        configureLabel(status, "L'analyse RMS est une estimation, pas une mesure LUFS.", 10.0f, Colour(0xffcfc7d9), Font::plain);
+        configureLabel(status, "Mesures de niveau et dynamique ; pas de LUFS, true-peak ni analyse tonale.", 9.0f, Colour(0xffcfc7d9), Font::plain);
+        glue.setEnabled(false); color.setEnabled(false); bass.setEnabled(false); air.setEnabled(false);
         addAndMakeVisible(status);
         addAndMakeVisible(progress);
         configureLabel(metrics, "INPUT  — dBFS     OUTPUT  — dBFS     CORRÉLATION  —", 10.0f, Colour(0xfff4f1fa), Font::bold);
@@ -387,35 +348,38 @@ public:
             g.setColour(c); g.setFont(FontOptions(11.0f, Font::bold));
             g.drawText(name, x, y, 150, 18, Justification::centredLeft);
         };
-        moduleTitle("SPECTRAL  /  ANALYSEUR", 40, 100, purple);
+        moduleTitle("ANALYSE DU NIVEAU / DYNAMIQUE", 40, 100, purple);
         g.setColour(muted); g.setFont(FontOptions(9.0f));
-        g.drawText("Analyseur fréquentiel temps réel — prochaine étape", 40, 121, full-32, 16, Justification::centredLeft);
-        const int graphX=40, graphY=145, graphW=full-64;
-        g.setColour(Colour(0xff262131));
-        for(int i=0;i<4;++i) g.drawHorizontalLine(graphY+i*13, (float)graphX, (float)(graphX+graphW));
-        g.setColour(Colour(0xff44365b));
-        Path guide; guide.startNewSubPath((float)graphX, (float)(graphY+45));
-        guide.lineTo((float)(graphX+graphW*.18), (float)(graphY+23));
-        guide.lineTo((float)(graphX+graphW*.35), (float)(graphY+19));
-        guide.lineTo((float)(graphX+graphW*.53), (float)(graphY+21));
-        guide.lineTo((float)(graphX+graphW*.70), (float)(graphY+15));
-        guide.lineTo((float)(graphX+graphW*.86), (float)(graphY+20));
-        guide.lineTo((float)(graphX+graphW), (float)(graphY+13));
-        g.strokePath(guide, PathStrokeType(1.5f));
+        g.drawText("Barres réelles du signal entrant · échelle indicative de -60 à 0 dBFS", 40, 121, full-32, 16, Justification::centredLeft);
+        auto liveMeter = [&](int y, const String& label, float db, Colour c)
+        {
+            const int x=120, barW=full-190;
+            const float amount=jlimit(0.0f,1.0f,(db+60.0f)/60.0f);
+            g.setColour(muted); g.setFont(FontOptions(9.0f));
+            g.drawText(label, 40, y-3, 74, 14, Justification::centredLeft);
+            g.setColour(Colour(0xff262131));
+            g.fillRoundedRectangle((float)x,(float)y,(float)barW,8.0f,4.0f);
+            g.setColour(c);
+            g.fillRoundedRectangle((float)x,(float)y,(float)(barW*amount),8.0f,4.0f);
+            g.setColour(muted); g.setFont(FontOptions(8.0f));
+            g.drawText(String(db,1)+" dBFS", x+barW+8, y-3, 70, 14, Justification::centredLeft);
+        };
+        liveMeter(148, "RMS", processor.inputRms.load(), purple);
+        liveMeter(174, "CRÊTE", processor.inputPeak.load(), Colour(0xff65d9c7));
 
         moduleTitle("INPUT GAIN", 40, 278, purple);
-        moduleTitle("COMP  /  COMPRESSION", margin+col+gap+16, 278, Colour(0xff79a8f3));
+        moduleTitle("DYNAMIQUE  /  EN RÉVISION", margin+col+gap+16, 278, Colour(0xff79a8f3));
         moduleTitle("STEREO", 40, 402, Colour(0xff65d9c7));
-        moduleTitle("ANALOG  /  SATURATION", margin+col+gap+16, 402, Colour(0xfff29a61));
+        moduleTitle("SATURATION  /  EN RÉVISION", margin+col+gap+16, 402, Colour(0xfff29a61));
         moduleTitle("OUTPUT", 40, 526, Colour(0xffef7489));
-        moduleTitle("EQ  ·  CLIP  ·  LIMITER", margin+col+gap+16, 526, Colour(0xffb3d77a));
+        moduleTitle("EQ  /  EN RÉVISION", margin+col+gap+16, 526, Colour(0xffb3d77a));
         g.setColour(muted); g.setFont(FontOptions(9.0f));
         g.drawText("GAIN D'ENTRÉE", 40, 355, 120, 14, Justification::centredLeft);
-        g.drawText("COMPRESSION DOUCE · SEUIL -18 dBFS", margin+col+gap+16, 345, col-32, 14, Justification::centredLeft);
+        g.drawText("Inactif jusqu'à reconstruction et validation DSP", margin+col+gap+16, 345, col-32, 14, Justification::centredLeft);
         g.drawText("LARGEUR MID / SIDE", 40, 479, 140, 14, Justification::centredLeft);
-        g.drawText("SATURATION HARMONIQUE DOSÉE", margin+col+gap+16, 469, col-32, 14, Justification::centredLeft);
+        g.drawText("Inactif jusqu'à reconstruction et validation DSP", margin+col+gap+16, 469, col-32, 14, Justification::centredLeft);
         g.drawText("GAIN DE SORTIE", 40, 603, 120, 14, Justification::centredLeft);
-        g.drawText("BASS / AIR · SHELVES", margin+col+gap+16, 593, col-32, 14, Justification::centredLeft);
+        g.drawText("Bass / Air inactifs : filtres à reconstruire", margin+col+gap+16, 593, col-32, 14, Justification::centredLeft);
 
         const float in = Decibels::decibelsToGain(processor.inputPeak.load());
         const float out = Decibels::decibelsToGain(processor.outputPeak.load());
@@ -437,16 +401,17 @@ public:
         brand.setBounds(24, 10, 190, 28); subtitle.setBounds(26, 39, 180, 16);
         session.setBounds(230, 22, 280, 20);
         bypass.setBounds(w-244, 18, 92, 34); autoMaster.setBounds(w-140, 18, 116, 34);
-        input.setBounds(40, 302, 110, 54);
-        width.setBounds(40, 426, 110, 54);
-        output.setBounds(40, 550, 110, 54);
-        glue.setBounds(w-280, 300, 110, 64);
-        color.setBounds(w-280, 424, 110, 64);
-        bass.setBounds(w-360, 548, 100, 64);
-        air.setBounds(w-230, 548, 100, 64);
-        analyse.setBounds(40, 190, 220, 30);
-        status.setBounds(276, 190, full-300, 30);
-        progress.setBounds(276, 224, full-300, 12);
+        const int rightX=margin+col+gap;
+        input.setBounds(margin+12, 286, 132, 84);
+        width.setBounds(margin+12, 410, 132, 84);
+        output.setBounds(margin+12, 534, 132, 84);
+        glue.setBounds(rightX+12, 286, 132, 84);
+        color.setBounds(rightX+12, 410, 132, 84);
+        bass.setBounds(rightX+8, 534, 132, 84);
+        air.setBounds(rightX+col-140, 534, 132, 84);
+        analyse.setBounds(40, 198, 220, 30);
+        status.setBounds(276, 198, full-300, 30);
+        progress.setBounds(276, 232, full-300, 10);
         metrics.setBounds(40, 674, full-80, 18);
     }
 
@@ -456,8 +421,11 @@ private:
     Label brand, subtitle, session, status, metrics;
     Slider input, width, output, glue, color, bass, air;
     TextButton bypass, autoMaster, analyse;
-    ProgressBar progress { progressValue };
     double progressValue = 0.0;
+    ProgressBar progress { progressValue };
+    bool analysisWaiting = false;
+    int analysisWaitTicks = 0;
+    double lastAnalysisProgress = 0.0;
     std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> inputAttachment, widthAttachment, outputAttachment;
     std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> glueAttachment, colorAttachment, bassAttachment, airAttachment;
     std::unique_ptr<AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
@@ -487,13 +455,50 @@ private:
         const float inRms=processor.inputRms.load(), inPeak=processor.inputPeak.load();
         const float outRms=processor.outputRms.load(), outPeak=processor.outputPeak.load();
         const float corr=processor.correlation.load();
-        metrics.setText("IN  RMS "+String(inRms,1)+" dBFS  /  PEAK "+String(inPeak,1)
-            +"     OUT  RMS "+String(outRms,1)+" dBFS  /  PEAK "+String(outPeak,1)
+        metrics.setText("IN  RMS "+String(inRms,1)+" dBFS / PEAK "+String(inPeak,1)
+            +"     OUT  RMS "+String(outRms,1)+" dBFS / PEAK "+String(outPeak,1)
             +"     CORR  "+String(corr,2),dontSendNotification);
-        if(processor.analysisComplete.exchange(false))
-            status.setText("Analyse terminée — RMS "+String(processor.analysisRmsDb.load(),1)
-                +" dBFS ; crête échantillon "+String(processor.analysisPeakDb.load(),1)
-                +" dBFS. Ce n'est pas une mesure LUFS ni true-peak.",dontSendNotification);
+
+        if (processor.analysisComplete.exchange(false))
+        {
+            analysisWaiting = false;
+            const float rmsDb = processor.analysisRmsDb.load();
+            const float peakDb = processor.analysisPeakDb.load();
+            const float crestDb = processor.analysisCrestDb.load();
+            String advice;
+            if (rmsDb < -80.0f)
+                advice = "Signal presque silencieux : vérifie la source et le routage.";
+            else if (peakDb > -1.0f)
+                advice = "Pics proches de 0 : baisse le gain d'entrée.";
+            else if (crestDb < 6.0f)
+                advice = "Signal dense : n'ajoute pas de compression sans A/B égalisé.";
+            else if (crestDb > 14.0f)
+                advice = "Pics marqués : vérifie les transitoires avant compression.";
+            else
+                advice = "Pas de correction dynamique évidente.";
+            status.setText("RMS "+String(rmsDb,1)+" · Pic "+String(peakDb,1)
+                +" · Crest "+String(crestDb,1)+" dB — "+advice,dontSendNotification);
+        }
+
+        if (analysisWaiting)
+        {
+            const double currentProgress = processor.analysisProgress.load();
+            if (currentProgress > lastAnalysisProgress + 0.000001)
+            {
+                lastAnalysisProgress = currentProgress;
+                analysisWaitTicks = 0;
+            }
+            else if (++analysisWaitTicks > 45)
+            {
+                const bool hadStarted = processor.analysisRunning.load() || currentProgress > 0.0;
+                processor.cancelAnalysis();
+                analysisWaiting = false;
+                status.setText(hadStarted
+                    ? "Lecture interrompue avant la fin. Relance pour terminer l'analyse."
+                    : "Aucun signal reçu. Lance la lecture puis relance l'analyse.",
+                    dontSendNotification);
+            }
+        }
         repaint();
     }
 };
