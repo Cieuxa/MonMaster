@@ -39,7 +39,6 @@ public:
     std::atomic<bool> analysisRunning { false }, analysisComplete { false }, analysisRequested { false };
     std::atomic<float> analysisRmsDb { -100.0f }, analysisPeakDb { -100.0f };
     std::atomic<float> analysisCrestDb { 0.0f };
-    std::atomic<float> analysisLowRatio { 0.0f };
 
     Processor()
         : AudioProcessor(BusesProperties()
@@ -102,9 +101,9 @@ public:
 
         if (analysisRequested.exchange(false))
         {
-            analysisSumSquares = analysisLowSquares = 0.0;
+            analysisSumSquares = 0.0;
             analysisSamples = 0;
-            analysisPeakLinear = analysisLowState = 0.0f;
+            analysisPeakLinear = 0.0f;
             analysisProgress.store(0.0f);
             analysisComplete.store(false);
             analysisRunning.store(true);
@@ -117,34 +116,28 @@ public:
         const bool bypassed = state.getRawParameterValue(ids[Bypass])->load() > 0.5f;
         double inSum = 0.0, outSum = 0.0, corrLR = 0.0, corrLL = 0.0, corrRR = 0.0;
         float inPk = 0.0f, outPk = 0.0f;
-        const float lowCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 150.0f / (float)sampleRate);
 
         for (int i = 0; i < samples; ++i)
         {
             float left = inputChannels > 0 ? buffer.getSample(0, i) : 0.0f;
             float right = inputChannels > 1 ? buffer.getSample(1, i) : left;
-            const float mono = 0.5f * (left + right);
             inSum += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right) : (double)left * left;
             inPk = jmax(inPk, std::abs(left), std::abs(right));
 
             if (analysisRunning.load())
             {
                 analysisSumSquares += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right) : (double)left * left;
-                analysisLowState += lowCoefficient * (mono - analysisLowState);
-                analysisLowSquares += (double)analysisLowState * (double)analysisLowState;
                 analysisPeakLinear = jmax(analysisPeakLinear, std::abs(left), std::abs(right));
                 ++analysisSamples;
                 const int targetSamples = jmax(1, (int)(sampleRate * 8.0));
                 if (analysisSamples >= targetSamples)
                 {
                     const double mean = analysisSumSquares / (double)analysisSamples;
-                    analysisRmsDb.store(Decibels::gainToDecibels((float)std::sqrt(mean)));
                     const float measuredPeakDb = Decibels::gainToDecibels(jmax(analysisPeakLinear, 1.0e-9f));
                     const float measuredRmsDb = Decibels::gainToDecibels((float)std::sqrt(mean));
                     analysisPeakDb.store(measuredPeakDb);
                     analysisRmsDb.store(measuredRmsDb);
                     analysisCrestDb.store(measuredPeakDb - measuredRmsDb);
-                    analysisLowRatio.store((float)(analysisLowSquares / jmax(analysisSumSquares, 1.0e-12)));
                     analysisProgress.store(1.0f);
                     analysisRunning.store(false);
                     analysisComplete.store(true);
@@ -193,13 +186,13 @@ public:
     bool hasEditor() const override { return true; }
 
 private:
-    double sampleRate = 44100.0, analysisSumSquares = 0.0, analysisLowSquares = 0.0;
+    double sampleRate = 44100.0, analysisSumSquares = 0.0;
     int analysisSamples = 0;
-    float analysisPeakLinear = 0.0f, analysisLowState = 0.0f;
+    float analysisPeakLinear = 0.0f;
     void resetAnalysis()
     {
-        analysisSumSquares = analysisLowSquares = 0.0; analysisSamples = 0;
-        analysisPeakLinear = analysisLowState = 0.0f;
+        analysisSumSquares = 0.0; analysisSamples = 0;
+        analysisPeakLinear = 0.0f;
         analysisRunning.store(false); analysisRequested.store(false);
         analysisProgress.store(0.0f); analysisComplete.store(false);
     }
@@ -312,6 +305,7 @@ public:
             processor.requestAnalysis();
             analysisWaiting = true;
             analysisWaitTicks = 0;
+            lastAnalysisProgress = 0.0;
             status.setText("En attente du signal audio : lance la lecture pendant 8 secondes…", dontSendNotification);
         };
         addAndMakeVisible(analyse);
@@ -429,6 +423,7 @@ private:
     double progressValue = 0.0;
     bool analysisWaiting = false;
     int analysisWaitTicks = 0;
+    double lastAnalysisProgress = 0.0;
     std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> inputAttachment, widthAttachment, outputAttachment;
     std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> glueAttachment, colorAttachment, bassAttachment, airAttachment;
     std::unique_ptr<AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
@@ -483,13 +478,21 @@ private:
 
         if (analysisWaiting)
         {
-            if (processor.analysisRunning.load())
+            const double currentProgress = processor.analysisProgress.load();
+            if (currentProgress > lastAnalysisProgress + 0.000001)
+            {
+                lastAnalysisProgress = currentProgress;
                 analysisWaitTicks = 0;
+            }
             else if (++analysisWaitTicks > 45)
             {
+                const bool hadStarted = processor.analysisRunning.load() || currentProgress > 0.0;
                 processor.cancelAnalysis();
                 analysisWaiting = false;
-                status.setText("Aucun signal reçu. Lance la lecture puis relance l'analyse.",dontSendNotification);
+                status.setText(hadStarted
+                    ? "Lecture interrompue avant la fin. Relance pour terminer l'analyse."
+                    : "Aucun signal reçu. Lance la lecture puis relance l'analyse.",
+                    dontSendNotification);
             }
         }
         repaint();
