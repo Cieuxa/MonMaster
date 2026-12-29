@@ -340,5 +340,10 @@ struct Editor final : AudioProcessorEditor, Timer
     }
 };
 AudioProcessorEditor* Processor::createEditor(){return new Editor(*this);}
-AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new Processor();}
+}
+
+// JUCE requires this factory function in the global namespace.
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new MM::Processor();
 }
