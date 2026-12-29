@@ -43,6 +43,8 @@ struct Processor final : AudioProcessor
     float anaPeak = 0.0f;
     int anaSamples = 0, anaRemaining = 0;
     float blockRms = 0.0f;
+    float abSnapshots[2][10]{};
+    bool abSnapshotValid[2]{false, false};
 
     Processor() : AudioProcessor(BusesProperties().withInput("Input", AudioChannelSet::stereo(), true)
         .withOutput("Output", AudioChannelSet::stereo(), true)) {}
@@ -253,8 +255,6 @@ struct Editor final : AudioProcessorEditor, Timer
     std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment> modeAttachment;
     String status{"Prêt. Lancez votre morceau et choisissez un mode."};
     bool showB=true;
-    float snapshots[2][10]{};
-    bool snapshotValid[2]{false, false};
     int activeSnapshot=0;
     Colour purple{0xffa77bdf}, green{0xff54d68a}, white{0xfff5f2fa}, dark{0xff100d1c}, panel{0xff211d2b};
     Editor(Processor& p):AudioProcessorEditor(p),proc(p)
@@ -274,12 +274,12 @@ struct Editor final : AudioProcessorEditor, Timer
         bypassButton.onClick=[this]{auto* v=proc.state.getParameter(MM::ids[Bypass]);v->setValueNotifyingHost(v->getValue()<0.5f?1.0f:0.0f);};
         compareButton.onClick=[this]
         {
-            if (!snapshotValid[0])
+            if (!proc.abSnapshotValid[0])
             {
                 captureSnapshot(0);
-                snapshotValid[0] = true;
+                proc.abSnapshotValid[0] = true;
                 captureSnapshot(1);
-                snapshotValid[1] = true;
+                proc.abSnapshotValid[1] = true;
                 activeSnapshot = 0;
             }
             captureSnapshot(activeSnapshot);
@@ -301,16 +301,16 @@ struct Editor final : AudioProcessorEditor, Timer
     void captureSnapshot(int slot)
     {
         for (int i = 0; i < 9; ++i)
-            snapshots[slot][i] = proc.value(paramIds[i]);
-        snapshots[slot][9] = proc.value(Mode);
+            proc.abSnapshots[slot][i] = proc.value(paramIds[i]);
+        proc.abSnapshots[slot][9] = proc.value(Mode);
     }
     void restoreSnapshot(int slot)
     {
         for (int i = 0; i < 9; ++i)
             if (auto* p = proc.state.getParameter(MM::ids[paramIds[i]]))
-                p->setValueNotifyingHost(p->convertTo0to1(snapshots[slot][i]));
+                p->setValueNotifyingHost(p->convertTo0to1(proc.abSnapshots[slot][i]));
         if (auto* p = proc.state.getParameter(MM::ids[Mode]))
-            p->setValueNotifyingHost(p->convertTo0to1(snapshots[slot][9]));
+            p->setValueNotifyingHost(p->convertTo0to1(proc.abSnapshots[slot][9]));
     }
     void timerCallback() override
     {
@@ -339,6 +339,13 @@ struct Editor final : AudioProcessorEditor, Timer
             g.drawRoundedRectangle(getLocalBounds().toFloat().reduced((float)i*9),18.0f,2.0f);
         }
         g.setColour(panel); g.fillRoundedRectangle(12,12,getWidth()-24,116,12);
+        for (int i = 0; i < 9; ++i)
+        {
+            const auto bounds = controls[i].getBounds();
+            g.setColour(Colour(0xffc9b9dc));
+            g.setFont(FontOptions(11.0f, Font::bold));
+            g.drawText(labels[i], bounds.getX(), bounds.getY() - 17, bounds.getWidth(), 15, Justification::centred);
+        }
         g.setColour(white); g.setFont(FontOptions(26.0f,Font::bold));
         g.drawText("MONMASTER",28,20,260,36,Justification::centredLeft);
         g.setColour(purple); g.setFont(FontOptions(11.0f,Font::bold));
