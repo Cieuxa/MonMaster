@@ -25,7 +25,6 @@ class Processor final : public AudioProcessor
 {
 public:
     AudioProcessorValueTreeState state { *this, nullptr, "MONMASTER_STATE", makeParameters() };
-
     std::atomic<float> inputPeak { -100.0f }, outputPeak { -100.0f };
     std::atomic<float> inputRms { -100.0f }, outputRms { -100.0f };
     std::atomic<float> correlation { 1.0f }, analysisProgress { 0.0f };
@@ -36,9 +35,7 @@ public:
     Processor()
         : AudioProcessor(BusesProperties()
             .withInput("Input", AudioChannelSet::stereo(), true)
-            .withOutput("Output", AudioChannelSet::stereo(), true))
-    {
-    }
+            .withOutput("Output", AudioChannelSet::stereo(), true)) {}
 
     const String getName() const override { return "MonMaster"; }
     bool acceptsMidi() const override { return false; }
@@ -63,37 +60,21 @@ public:
     {
         sampleRate = sr;
         resetAnalysis();
-        inputPeak.store(-100.0f);
-        outputPeak.store(-100.0f);
-        inputRms.store(-100.0f);
-        outputRms.store(-100.0f);
+        inputPeak.store(-100.0f); outputPeak.store(-100.0f);
+        inputRms.store(-100.0f); outputRms.store(-100.0f);
     }
 
-    void releaseResources() override
-    {
-        analysisRunning.store(false);
-    }
-
-    void reset() override
-    {
-        analysisRunning.store(false);
-        analysisProgress.store(0.0f);
-    }
-
-    void requestAnalysis()
-    {
-        analysisRequested.store(true);
-    }
+    void releaseResources() override { analysisRunning.store(false); }
+    void reset() override { analysisRunning.store(false); analysisProgress.store(0.0f); }
+    void requestAnalysis() { analysisRequested.store(true); }
 
     void processBlock(AudioBuffer<float>& buffer, MidiBuffer&) override
     {
         ScopedNoDenormals noDenormals;
-        const int channels = buffer.getNumChannels();
-        const int samples = buffer.getNumSamples();
-        if (channels == 0 || samples == 0)
-            return;
-
+        const int channels = buffer.getNumChannels(), samples = buffer.getNumSamples();
+        if (channels == 0 || samples == 0) return;
         const int inputChannels = jmin(channels, getTotalNumInputChannels());
+
         if (analysisRequested.exchange(false))
         {
             analysisSumSquares = analysisLowSquares = 0.0;
@@ -103,13 +84,12 @@ public:
             analysisComplete.store(false);
             analysisRunning.store(true);
         }
+
         const float inputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Input])->load());
         const float outputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Output])->load());
         const float width = state.getRawParameterValue(ids[Width])->load() * 0.01f;
-        const bool bypass = state.getRawParameterValue(ids[Bypass])->load() > 0.5f;
-
-        double inSum = 0.0, outSum = 0.0;
-        double corrLR = 0.0, corrLL = 0.0, corrRR = 0.0;
+        const bool bypassed = state.getRawParameterValue(ids[Bypass])->load() > 0.5f;
+        double inSum = 0.0, outSum = 0.0, corrLR = 0.0, corrLL = 0.0, corrRR = 0.0;
         float inPk = 0.0f, outPk = 0.0f;
         const float lowCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 150.0f / (float)sampleRate);
 
@@ -118,16 +98,12 @@ public:
             float left = inputChannels > 0 ? buffer.getSample(0, i) : 0.0f;
             float right = inputChannels > 1 ? buffer.getSample(1, i) : left;
             const float mono = 0.5f * (left + right);
-
-            inSum += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right)
-                                       : (double)left * left;
+            inSum += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right) : (double)left * left;
             inPk = jmax(inPk, std::abs(left), std::abs(right));
 
             if (analysisRunning.load())
             {
-                analysisSumSquares += inputChannels > 1
-                    ? 0.5 * ((double)left * left + (double)right * right)
-                    : (double)left * left;
+                analysisSumSquares += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right) : (double)left * left;
                 analysisLowState += lowCoefficient * (mono - analysisLowState);
                 analysisLowSquares += (double)analysisLowState * (double)analysisLowState;
                 analysisPeakLinear = jmax(analysisPeakLinear, std::abs(left), std::abs(right));
@@ -143,40 +119,29 @@ public:
                     analysisRunning.store(false);
                     analysisComplete.store(true);
                 }
-                else
-                    analysisProgress.store((float)analysisSamples / (float)targetSamples);
+                else analysisProgress.store((float)analysisSamples / (float)targetSamples);
             }
 
-            if (!bypass)
+            if (!bypassed)
             {
-                left *= inputGain;
-                right *= inputGain;
+                left *= inputGain; right *= inputGain;
                 if (inputChannels > 1)
                 {
                     const float mid = 0.5f * (left + right);
                     const float side = 0.5f * (left - right) * width;
-                    left = mid + side;
-                    right = mid - side;
+                    left = mid + side; right = mid - side;
                 }
-                left *= outputGain;
-                right *= outputGain;
+                left *= outputGain; right *= outputGain;
             }
-
-            outSum += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right)
-                                        : (double)left * left;
+            outSum += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right) : (double)left * left;
             outPk = jmax(outPk, std::abs(left), std::abs(right));
-            corrLR += (double)left * right;
-            corrLL += (double)left * left;
-            corrRR += (double)right * right;
-
+            corrLR += (double)left * right; corrLL += (double)left * left; corrRR += (double)right * right;
             if (inputChannels > 0) buffer.setSample(0, i, left);
             if (inputChannels > 1) buffer.setSample(1, i, right);
         }
 
-        const float inRmsValue = (float)std::sqrt(inSum / (double)samples);
-        const float outRmsValue = (float)std::sqrt(outSum / (double)samples);
-        inputRms.store(Decibels::gainToDecibels(inRmsValue));
-        outputRms.store(Decibels::gainToDecibels(outRmsValue));
+        inputRms.store(Decibels::gainToDecibels((float)std::sqrt(inSum / (double)samples)));
+        outputRms.store(Decibels::gainToDecibels((float)std::sqrt(outSum / (double)samples)));
         inputPeak.store(Decibels::gainToDecibels(jmax(inPk, 1.0e-9f)));
         outputPeak.store(Decibels::gainToDecibels(jmax(outPk, 1.0e-9f)));
         correlation.store((float)(corrLR / std::sqrt(jmax(corrLL * corrRR, 1.0e-24))));
@@ -184,35 +149,26 @@ public:
 
     void getStateInformation(MemoryBlock& dest) override
     {
-        if (auto xml = state.copyState().createXml())
-            copyXmlToBinary(*xml, dest);
+        if (auto xml = state.copyState().createXml()) copyXmlToBinary(*xml, dest);
     }
-
     void setStateInformation(const void* data, int size) override
     {
         if (auto xml = getXmlFromBinary(data, size))
-            if (xml->hasTagName(state.state.getType()))
-                state.replaceState(ValueTree::fromXml(*xml));
+            if (xml->hasTagName(state.state.getType())) state.replaceState(ValueTree::fromXml(*xml));
     }
-
     AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
 private:
-    double sampleRate = 44100.0;
-    double analysisSumSquares = 0.0, analysisLowSquares = 0.0;
+    double sampleRate = 44100.0, analysisSumSquares = 0.0, analysisLowSquares = 0.0;
     int analysisSamples = 0;
     float analysisPeakLinear = 0.0f, analysisLowState = 0.0f;
-
     void resetAnalysis()
     {
-        analysisSumSquares = analysisLowSquares = 0.0;
-        analysisSamples = 0;
+        analysisSumSquares = analysisLowSquares = 0.0; analysisSamples = 0;
         analysisPeakLinear = analysisLowState = 0.0f;
-        analysisRunning.store(false);
-        analysisRequested.store(false);
-        analysisProgress.store(0.0f);
-        analysisComplete.store(false);
+        analysisRunning.store(false); analysisRequested.store(false);
+        analysisProgress.store(0.0f); analysisComplete.store(false);
     }
 };
 
@@ -221,30 +177,40 @@ class Editor final : public AudioProcessorEditor, private Timer
 public:
     explicit Editor(Processor& p) : AudioProcessorEditor(p), processor(p)
     {
-        setSize(760, 620);
+        setSize(820, 720);
         setResizable(true, true);
-        setResizeLimits(620, 520, 1100, 850);
+        setResizeLimits(720, 640, 1180, 900);
 
-        title.setText("MONMASTER", dontSendNotification);
-        title.setFont(FontOptions(30.0f, Font::bold));
-        title.setColour(Label::textColourId, Colour(0xfff4f1fa));
-        addAndMakeVisible(title);
+        configureLabel(brand, "MONMASTER", 19.0f, Colour(0xfff4f1fa), Font::bold);
+        configureLabel(subtitle, "MASTERING CONSOLE  /  V1", 9.0f, Colour(0xffad8be3), Font::bold);
+        configureLabel(session, "STEREO  •  REAL-TIME MONITORING", 9.0f, Colour(0xffa9a2b3), Font::bold);
+        addAndMakeVisible(brand); addAndMakeVisible(subtitle); addAndMakeVisible(session);
 
-        subtitle.setText("MASTERING • CONTROL ROOM", dontSendNotification);
-        subtitle.setFont(FontOptions(12.0f, Font::bold));
-        subtitle.setColour(Label::textColourId, Colour(0xffad8be3));
-        addAndMakeVisible(subtitle);
-
-        addControl(input, inputLabel, "INPUT TRIM", Input, -12.0, 12.0, " dB");
-        addControl(width, widthLabel, "STEREO WIDTH", Width, 0.0, 150.0, " %");
-        addControl(output, outputLabel, "OUTPUT TRIM", Output, -12.0, 12.0, " dB");
+        configureSlider(input, " dB", Colour(0xffad8be3), -12.0, 12.0);
+        configureSlider(width, " %", Colour(0xff65d9c7), 0.0, 150.0);
+        configureSlider(output, " dB", Colour(0xffef7489), -12.0, 12.0);
+        inputAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Input], input);
+        widthAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Width], width);
+        outputAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Output], output);
 
         bypass.setButtonText("BYPASS");
-        bypassAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(
-            processor.state, ids[Bypass], bypass);
+        bypass.setClickingTogglesState(true);
+        bypass.setColour(TextButton::buttonColourId, Colour(0xff282333));
+        bypass.setColour(TextButton::buttonOnColourId, Colour(0xff7651a5));
+        bypass.setColour(TextButton::textColourOffId, Colour(0xfff4f1fa));
+        bypass.setColour(TextButton::textColourOnId, Colour(0xffffffff));
+        bypassAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(processor.state, ids[Bypass], bypass);
         addAndMakeVisible(bypass);
 
-        analyse.setButtonText("ANALYSER LE PASSAGE (8 s)");
+        autoMaster.setButtonText("AUTO  /  À VENIR");
+        autoMaster.setEnabled(false);
+        autoMaster.setColour(TextButton::buttonColourId, Colour(0xff3a2634));
+        autoMaster.setColour(TextButton::textColourOffId, Colour(0xffbda9b5));
+        addAndMakeVisible(autoMaster);
+
+        analyse.setButtonText("ANALYSER LE PASSAGE  ·  8 S");
+        analyse.setColour(TextButton::buttonColourId, Colour(0xff3b2b50));
+        analyse.setColour(TextButton::textColourOffId, Colour(0xfff4f1fa));
         analyse.onClick = [this]
         {
             processor.requestAnalysis();
@@ -252,127 +218,146 @@ public:
         };
         addAndMakeVisible(analyse);
 
+        configureLabel(status, "L'analyse RMS est une estimation, pas une mesure LUFS.", 10.0f, Colour(0xffcfc7d9), Font::plain);
         addAndMakeVisible(status);
-        status.setColour(Label::textColourId, Colour(0xffd0c8dc));
-        status.setJustificationType(Justification::centredLeft);
-
         addAndMakeVisible(progress);
-        // JUCE ProgressBar uses a 0.0–1.0 progress value directly.
-
-        addAndMakeVisible(meters);
-        meters.setColour(Label::textColourId, Colour(0xfff4f1fa));
-        meters.setJustificationType(Justification::centredLeft);
-        startTimerHz(12);
+        configureLabel(metrics, "INPUT  — dBFS     OUTPUT  — dBFS     CORRÉLATION  —", 10.0f, Colour(0xfff4f1fa), Font::bold);
+        addAndMakeVisible(metrics);
+        startTimerHz(15);
     }
 
-    ~Editor() override
-    {
-        stopTimer();
-    }
+    ~Editor() override { stopTimer(); }
 
     void paint(Graphics& g) override
     {
-        g.fillAll(Colour(0xff111019));
-        g.setColour(Colour(0xff211d2b));
-        g.fillRoundedRectangle(18.0f, 18.0f, (float)getWidth() - 36.0f, 92.0f, 14.0f);
-        g.setColour(Colour(0xff30283f));
-        g.fillRoundedRectangle(18.0f, 126.0f, (float)getWidth() - 36.0f, 210.0f, 14.0f);
-        g.fillRoundedRectangle(18.0f, 350.0f, (float)getWidth() - 36.0f, (float)getHeight() - 368.0f, 14.0f);
-        g.setColour(Colour(0xffad8be3));
-        g.setFont(FontOptions(13.0f, Font::bold));
-        g.drawText("TRAITEMENT MANUEL", 36, 138, getWidth() - 72, 22, Justification::centredLeft);
-        g.drawText("ANALYSE DU SIGNAL", 36, 362, getWidth() - 72, 22, Justification::centredLeft);
-        g.setColour(Colour(0xffa9a2b3));
-        g.setFont(FontOptions(11.0f));
-        g.drawText("Valeurs neutres par défaut : 0 dB / 100 % / 0 dB. Aucun effet de mastering automatique.",
-                   30, getHeight() - 30, getWidth() - 60, 18, Justification::centred);
+        const auto bg = Colour(0xff090810), panel = Colour(0xff171420), panelAlt = Colour(0xff1d1928);
+        const auto edge = Colour(0xff393044), muted = Colour(0xffa9a2b3), purple = Colour(0xffad8be3);
+        g.fillAll(bg);
+        g.setColour(panel); g.fillRect(0, 0, getWidth(), 72);
+        g.setColour(edge); g.drawLine(24.0f, 71.0f, (float)getWidth()-24.0f, 71.0f, 1.0f);
+
+        auto card = [&](int x, int y, int w, int h)
+        {
+            g.setColour(panel); g.fillRoundedRectangle((float)x, (float)y, (float)w, (float)h, 12.0f);
+            g.setColour(edge); g.drawRoundedRectangle((float)x, (float)y, (float)w, (float)h, 12.0f, 1.0f);
+        };
+        const int margin=24, gap=12, full=getWidth()-margin*2, col=(full-gap)/2;
+        card(margin, 88, full, 166);
+        card(margin, 266, col, 112); card(margin+col+gap, 266, col, 112);
+        card(margin, 390, col, 112); card(margin+col+gap, 390, col, 112);
+        card(margin, 514, col, 112); card(margin+col+gap, 514, col, 112);
+        card(margin, 638, full, 62);
+
+        auto moduleTitle = [&](const String& name, int x, int y, Colour c)
+        {
+            g.setColour(c); g.setFont(FontOptions(11.0f, Font::bold));
+            g.drawText(name, x, y, 150, 18, Justification::centredLeft);
+        };
+        moduleTitle("SPECTRAL  /  ANALYSEUR", 40, 100, purple);
+        g.setColour(muted); g.setFont(FontOptions(9.0f));
+        g.drawText("Analyseur fréquentiel temps réel — prochaine étape", 40, 121, full-32, 16, Justification::centredLeft);
+        const int graphX=40, graphY=145, graphW=full-64;
+        g.setColour(Colour(0xff262131));
+        for(int i=0;i<4;++i) g.drawHorizontalLine(graphY+i*13, (float)graphX, (float)(graphX+graphW));
+        g.setColour(Colour(0xff44365b));
+        Path guide; guide.startNewSubPath((float)graphX, (float)(graphY+45));
+        guide.lineTo((float)(graphX+graphW*.18), (float)(graphY+23));
+        guide.lineTo((float)(graphX+graphW*.35), (float)(graphY+19));
+        guide.lineTo((float)(graphX+graphW*.53), (float)(graphY+21));
+        guide.lineTo((float)(graphX+graphW*.70), (float)(graphY+15));
+        guide.lineTo((float)(graphX+graphW*.86), (float)(graphY+20));
+        guide.lineTo((float)(graphX+graphW), (float)(graphY+13));
+        g.strokePath(guide, PathStrokeType(1.5f));
+
+        moduleTitle("INPUT GAIN", 40, 278, purple);
+        moduleTitle("COMP  /  COMPRESSION", margin+col+gap+16, 278, Colour(0xff79a8f3));
+        moduleTitle("STEREO", 40, 402, Colour(0xff65d9c7));
+        moduleTitle("ANALOG  /  SATURATION", margin+col+gap+16, 402, Colour(0xfff29a61));
+        moduleTitle("OUTPUT", 40, 526, Colour(0xffef7489));
+        moduleTitle("EQ  ·  CLIP  ·  LIMITER", margin+col+gap+16, 526, Colour(0xffb3d77a));
+        g.setColour(muted); g.setFont(FontOptions(9.0f));
+        g.drawText("GAIN D'ENTRÉE", 40, 355, 120, 14, Justification::centredLeft);
+        g.drawText("MODULE EN PRÉPARATION", margin+col+gap+16, 345, col-32, 20, Justification::centredLeft);
+        g.drawText("LARGEUR MID / SIDE", 40, 479, 140, 14, Justification::centredLeft);
+        g.drawText("MODULE EN PRÉPARATION", margin+col+gap+16, 469, col-32, 20, Justification::centredLeft);
+        g.drawText("GAIN DE SORTIE", 40, 603, 120, 14, Justification::centredLeft);
+        g.drawText("ÉGALISATION ET CONTRÔLE DES CRÊTES À VENIR", margin+col+gap+16, 593, col-32, 20, Justification::centredLeft);
+
+        const float in = Decibels::decibelsToGain(processor.inputPeak.load());
+        const float out = Decibels::decibelsToGain(processor.outputPeak.load());
+        auto meter = [&](int x, float level, const String& name, Colour c)
+        {
+            const int trackY=650, trackH=8, trackW=150;
+            g.setColour(Colour(0xff302a3a)); g.fillRoundedRectangle((float)x,(float)trackY,(float)trackW,(float)trackH,4.0f);
+            g.setColour(c); g.fillRoundedRectangle((float)x,(float)trackY,(float)(trackW*jlimit(0.0f,1.0f,level)),(float)trackH,4.0f);
+            g.setColour(muted); g.setFont(FontOptions(8.0f)); g.drawText(name,x,663,trackW,12,Justification::centredLeft);
+        };
+        meter(40, in, "INPUT PEAK", purple); meter(220, out, "OUTPUT PEAK", Colour(0xff65d9c7));
+        g.setColour(muted); g.setFont(FontOptions(8.0f));
+        g.drawText("LUFS INTÉGRÉS : NON DISPONIBLES", 420, 652, full-400, 14, Justification::centredLeft);
     }
 
     void resized() override
     {
-        auto area = getLocalBounds().reduced(30);
-        title.setBounds(area.removeFromTop(42));
-        subtitle.setBounds(area.removeFromTop(24));
-        area.removeFromTop(45);
-        auto controlsArea = area.removeFromTop(170);
-        const int colWidth = controlsArea.getWidth() / 3;
-        inputLabel.setBounds(controlsArea.getX(), controlsArea.getY(), colWidth, 24);
-        widthLabel.setBounds(controlsArea.getX() + colWidth, controlsArea.getY(), colWidth, 24);
-        outputLabel.setBounds(controlsArea.getX() + 2 * colWidth, controlsArea.getY(), colWidth, 24);
-        input.setBounds(controlsArea.getX() + 8, controlsArea.getY() + 30, colWidth - 16, 110);
-        width.setBounds(controlsArea.getX() + colWidth + 8, controlsArea.getY() + 30, colWidth - 16, 110);
-        output.setBounds(controlsArea.getX() + 2 * colWidth + 8, controlsArea.getY() + 30, colWidth - 16, 110);
-        bypass.setBounds(36, 310, 110, 26);
-        analyse.setBounds(36, 390, 240, 34);
-        progress.setBounds(36, 438, getWidth() - 72, 24);
-        status.setBounds(36, 472, getWidth() - 72, 30);
-        meters.setBounds(36, 510, getWidth() - 72, 50);
+        const int w=getWidth(), margin=24, gap=12, full=w-margin*2, col=(full-gap)/2;
+        brand.setBounds(24, 10, 190, 28); subtitle.setBounds(26, 39, 180, 16);
+        session.setBounds(230, 22, 280, 20);
+        bypass.setBounds(w-244, 18, 92, 34); autoMaster.setBounds(w-140, 18, 116, 34);
+        input.setBounds(40, 302, 110, 54);
+        width.setBounds(40, 426, 110, 54);
+        output.setBounds(40, 550, 110, 54);
+        analyse.setBounds(40, 190, 220, 30);
+        status.setBounds(276, 190, full-300, 30);
+        progress.setBounds(276, 224, full-300, 12);
+        metrics.setBounds(40, 674, full-80, 18);
     }
 
 private:
     Processor& processor;
-    Label title, subtitle, inputLabel, widthLabel, outputLabel, status, meters;
+    Label brand, subtitle, session, status, metrics;
     Slider input, width, output;
-    TextButton analyse, bypass;
-    double progressValue = 0.0;
+    TextButton bypass, autoMaster, analyse;
     ProgressBar progress { progressValue };
+    double progressValue = 0.0;
     std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> inputAttachment, widthAttachment, outputAttachment;
     std::unique_ptr<AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
 
-    void addControl(Slider& slider, Label& label, const String& name, int parameter,
-                    double minimum, double maximum, const String& suffix)
+    static void configureLabel(Label& l, const String& text, float size, Colour colour, int style)
     {
-        label.setText(name, dontSendNotification);
-        label.setColour(Label::textColourId, Colour(0xffe6dff0));
-        label.setJustificationType(Justification::centred);
-        label.setFont(FontOptions(11.0f, Font::bold));
-        addAndMakeVisible(label);
-
-        slider.setSliderStyle(Slider::RotaryHorizontalVerticalDrag);
-        slider.setTextBoxStyle(Slider::TextBoxBelow, false, 76, 20);
-        slider.setRange(minimum, maximum, 0.1);
-        slider.setTextValueSuffix(suffix);
-        slider.setColour(Slider::rotarySliderFillColourId, Colour(0xffad8be3));
-        slider.setColour(Slider::rotarySliderOutlineColourId, Colour(0xff49415d));
-        slider.setColour(Slider::thumbColourId, Colour(0xfff4f1fa));
-        slider.setColour(Slider::textBoxTextColourId, Colour(0xfff4f1fa));
-        slider.setColour(Slider::textBoxBackgroundColourId, Colour(0xff17141f));
-        slider.setColour(Slider::textBoxOutlineColourId, Colour(0xff49415d));
-        addAndMakeVisible(slider);
-
-        auto attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(
-            processor.state, ids[parameter], slider);
-        if (parameter == Input) inputAttachment = std::move(attachment);
-        if (parameter == Width) widthAttachment = std::move(attachment);
-        if (parameter == Output) outputAttachment = std::move(attachment);
+        l.setText(text, dontSendNotification);
+        l.setFont(FontOptions(size, style));
+        l.setColour(Label::textColourId, colour);
     }
-
+    static void configureSlider(Slider& s, const String& suffix, Colour accent, double lo, double hi)
+    {
+        s.setSliderStyle(Slider::RotaryHorizontalVerticalDrag);
+        s.setTextBoxStyle(Slider::TextBoxBelow, false, 66, 18);
+        s.setRange(lo, hi, 0.1); s.setTextValueSuffix(suffix);
+        s.setColour(Slider::rotarySliderFillColourId, accent);
+        s.setColour(Slider::rotarySliderOutlineColourId, Colour(0xff49415d));
+        s.setColour(Slider::thumbColourId, Colour(0xfff4f1fa));
+        s.setColour(Slider::textBoxTextColourId, Colour(0xfff4f1fa));
+        s.setColour(Slider::textBoxBackgroundColourId, Colour(0xff17141f));
+        s.setColour(Slider::textBoxOutlineColourId, Colour(0xff49415d));
+    }
     void timerCallback() override
     {
-        progressValue = processor.analysisProgress.load();
-        const float inRms = processor.inputRms.load();
-        const float inPeak = processor.inputPeak.load();
-        const float outRms = processor.outputRms.load();
-        const float outPeak = processor.outputPeak.load();
-        const float corr = processor.correlation.load();
-        meters.setText("ENTRÉE  RMS " + String(inRms, 1) + " dBFS   PEAK " + String(inPeak, 1)
-            + " dBFS\nSORTIE  RMS " + String(outRms, 1) + " dBFS   PEAK " + String(outPeak, 1)
-            + " dBFS   CORRÉLATION " + String(corr, 2), dontSendNotification);
-
-        if (processor.analysisComplete.exchange(false))
-        {
-            status.setText("Analyse terminée — RMS " + String(processor.analysisRmsDb.load(), 1)
-                + " dBFS ; crête échantillon " + String(processor.analysisPeakDb.load(), 1)
-                + " dBFS. Ce n'est pas une mesure LUFS ni true-peak.", dontSendNotification);
-        }
-        progress.repaint();
+        progressValue=processor.analysisProgress.load();
+        const float inRms=processor.inputRms.load(), inPeak=processor.inputPeak.load();
+        const float outRms=processor.outputRms.load(), outPeak=processor.outputPeak.load();
+        const float corr=processor.correlation.load();
+        metrics.setText("IN  RMS "+String(inRms,1)+" dBFS  /  PEAK "+String(inPeak,1)
+            +"     OUT  RMS "+String(outRms,1)+" dBFS  /  PEAK "+String(outPeak,1)
+            +"     CORR  "+String(corr,2),dontSendNotification);
+        if(processor.analysisComplete.exchange(false))
+            status.setText("Analyse terminée — RMS "+String(processor.analysisRmsDb.load(),1)
+                +" dBFS ; crête échantillon "+String(processor.analysisPeakDb.load(),1)
+                +" dBFS. Ce n'est pas une mesure LUFS ni true-peak.",dontSendNotification);
+        repaint();
     }
 };
 
-AudioProcessorEditor* Processor::createEditor()
-{
-    return new Editor(*this);
-}
+AudioProcessorEditor* Processor::createEditor() { return new Editor(*this); }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
