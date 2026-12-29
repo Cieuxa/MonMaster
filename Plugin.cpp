@@ -467,7 +467,9 @@ private:
             const float peakDb = processor.analysisPeakDb.load();
             const float crestDb = processor.analysisCrestDb.load();
             String advice;
-            if (peakDb > -1.0f)
+            if (rmsDb < -80.0f)
+                advice = "Signal presque silencieux : vérifie la source et le routage.";
+            else if (peakDb > -1.0f)
                 advice = "Pics proches de 0 : baisse le gain d'entrée.";
             else if (crestDb < 6.0f)
                 advice = "Signal dense : n'ajoute pas de compression sans A/B égalisé.";
