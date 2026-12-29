@@ -108,7 +108,8 @@ public:
         const float width = state.getRawParameterValue(ids[Width])->load() * 0.01f;
         const bool bypass = state.getRawParameterValue(ids[Bypass])->load() > 0.5f;
 
-        double inSum = 0.0, outSum = 0.0, midSide = 0.0, midEnergy = 0.0;
+        double inSum = 0.0, outSum = 0.0;
+        double corrLR = 0.0, corrLL = 0.0, corrRR = 0.0;
         float inPk = 0.0f, outPk = 0.0f;
         const float lowCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 150.0f / (float)sampleRate);
 
@@ -124,7 +125,9 @@ public:
 
             if (analysisRunning.load())
             {
-                analysisSumSquares += (double)mono * (double)mono;
+                analysisSumSquares += inputChannels > 1
+                    ? 0.5 * ((double)left * left + (double)right * right)
+                    : (double)left * left;
                 analysisLowState += lowCoefficient * (mono - analysisLowState);
                 analysisLowSquares += (double)analysisLowState * (double)analysisLowState;
                 analysisPeakLinear = jmax(analysisPeakLinear, std::abs(left), std::abs(right));
@@ -162,10 +165,9 @@ public:
             outSum += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right)
                                         : (double)left * left;
             outPk = jmax(outPk, std::abs(left), std::abs(right));
-            const float mid = 0.5f * (left + right);
-            const float side = 0.5f * (left - right);
-            midEnergy += (double)mid * mid;
-            midSide += (double)side * side;
+            corrLR += (double)left * right;
+            corrLL += (double)left * left;
+            corrRR += (double)right * right;
 
             if (inputChannels > 0) buffer.setSample(0, i, left);
             if (inputChannels > 1) buffer.setSample(1, i, right);
@@ -177,7 +179,7 @@ public:
         outputRms.store(Decibels::gainToDecibels(outRmsValue));
         inputPeak.store(Decibels::gainToDecibels(jmax(inPk, 1.0e-9f)));
         outputPeak.store(Decibels::gainToDecibels(jmax(outPk, 1.0e-9f)));
-        correlation.store((float)(midEnergy - midSide) / (float)jmax(midEnergy + midSide, 1.0e-12));
+        correlation.store((float)(corrLR / std::sqrt(jmax(corrLL * corrRR, 1.0e-24))));
     }
 
     void getStateInformation(MemoryBlock& dest) override
@@ -313,8 +315,8 @@ private:
     Label title, subtitle, inputLabel, widthLabel, outputLabel, status, meters;
     Slider input, width, output;
     TextButton analyse, bypass;
-    ProgressBar progress { progressValue };
     double progressValue = 0.0;
+    ProgressBar progress { progressValue };
     std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> inputAttachment, widthAttachment, outputAttachment;
     std::unique_ptr<AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
 
