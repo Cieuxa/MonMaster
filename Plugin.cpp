@@ -67,7 +67,8 @@ public:
     void prepareToPlay(double sr, int) override
     {
         sampleRate = sr;
-        bassL.reset(); bassR.reset(); airL.reset(); airR.reset();
+        bassStateL = bassStateR = airStateL = airStateR = 0.0f;
+        compressorEnvelope = 0.0f;
         resetAnalysis();
         inputPeak.store(-100.0f); outputPeak.store(-100.0f);
         inputRms.store(-100.0f); outputRms.store(-100.0f);
@@ -103,13 +104,6 @@ public:
         const float width = state.getRawParameterValue(ids[Width])->load() * 0.01f;
 
         const bool bypassed = state.getRawParameterValue(ids[Bypass])->load() > 0.5f;
-        if (!bypassed)
-        {
-            bassL.coefficients = dsp::IIR::Coefficients<float>::makeLowShelf(sampleRate, 110.0, 0.707, Decibels::decibelsToGain(bassDb));
-            bassR.coefficients = dsp::IIR::Coefficients<float>::makeLowShelf(sampleRate, 110.0, 0.707, Decibels::decibelsToGain(bassDb));
-            airL.coefficients = dsp::IIR::Coefficients<float>::makeHighShelf(sampleRate, 10500.0, 0.707, Decibels::decibelsToGain(airDb));
-            airR.coefficients = dsp::IIR::Coefficients<float>::makeHighShelf(sampleRate, 10500.0, 0.707, Decibels::decibelsToGain(airDb));
-        }
         double inSum = 0.0, outSum = 0.0, corrLR = 0.0, corrLL = 0.0, corrRR = 0.0;
         float inPk = 0.0f, outPk = 0.0f;
         const float lowCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 150.0f / (float)sampleRate);
@@ -146,23 +140,30 @@ public:
             if (!bypassed)
             {
                 left *= inputGain; right *= inputGain;
-                if (inputChannels > 0)
-                {
-                    left = bassL.processSample(left);
-                    left = airL.processSample(left);
-                }
+                const float bassCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 110.0f / (float)sampleRate);
+                const float airCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 10500.0f / (float)sampleRate);
+                bassStateL += bassCoefficient * (left - bassStateL);
+                airStateL += airCoefficient * (left - airStateL);
+                left += bassStateL * (Decibels::decibelsToGain(bassDb) - 1.0f);
+                left += (left - airStateL) * (Decibels::decibelsToGain(airDb) - 1.0f);
                 if (inputChannels > 1)
                 {
-                    right = bassR.processSample(right);
-                    right = airR.processSample(right);
+                    bassStateR += bassCoefficient * (right - bassStateR);
+                    airStateR += airCoefficient * (right - airStateR);
+                    right += bassStateR * (Decibels::decibelsToGain(bassDb) - 1.0f);
+                    right += (right - airStateR) * (Decibels::decibelsToGain(airDb) - 1.0f);
                 }
                 if (glue > 0.0001f)
                 {
                     const float detector = jmax(std::abs(left), std::abs(right));
-                    const float detectorDb = Decibels::gainToDecibels(jmax(detector, 1.0e-8f));
+                    const float attack = std::exp(-1.0f / (0.010f * (float)sampleRate));
+                    const float release = std::exp(-1.0f / (0.120f * (float)sampleRate));
+                    const float coefficient = detector > compressorEnvelope ? attack : release;
+                    compressorEnvelope = detector + coefficient * (compressorEnvelope - detector);
+                    const float detectorDb = Decibels::gainToDecibels(jmax(compressorEnvelope, 1.0e-8f));
                     const float overThreshold = jmax(0.0f, detectorDb + 18.0f);
                     const float ratio = 1.0f + 3.0f * glue;
-                    const float reductionDb = jmin(12.0f, overThreshold * (1.0f - 1.0f / ratio) * glue);
+                    const float reductionDb = jmin(12.0f, overThreshold * (1.0f - 1.0f / ratio));
                     const float gain = Decibels::decibelsToGain(-reductionDb);
                     left *= gain; right *= gain;
                 }
@@ -207,7 +208,8 @@ public:
     bool hasEditor() const override { return true; }
 
 private:
-    dsp::IIR::Filter<float> bassL, bassR, airL, airR;
+    float bassStateL = 0.0f, bassStateR = 0.0f, airStateL = 0.0f, airStateR = 0.0f;
+    float compressorEnvelope = 0.0f;
     double sampleRate = 44100.0, analysisSumSquares = 0.0, analysisLowSquares = 0.0;
     int analysisSamples = 0;
     float analysisPeakLinear = 0.0f, analysisLowState = 0.0f;
