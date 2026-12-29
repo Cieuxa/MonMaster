@@ -1,6 +1,6 @@
 # MonMaster
 
-MonMaster is an original stereo mastering plug-in built with JUCE 8.
+MonMaster is an original mono/stereo mastering plug-in built with JUCE 8.
 
 ## Logic Pro on Apple Silicon (recommended)
 
@@ -14,7 +14,7 @@ Requirements:
 Build from Terminal:
 
 ```bash
-git clone -b feat/monmaster-mastering-suite https://github.com/Cieuxa/MonMaster.git
+git clone -b feat/monmaster-v0.4-control-room https://github.com/Cieuxa/MonMaster.git
 cd MonMaster
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
@@ -56,8 +56,22 @@ ditto "build/MonMaster_artefacts/Release/VST3/MonMaster.vst3" "$HOME/Library/Aud
 
 ## Current processing and limitations
 
-The current prototype includes stereo EQ, glue compression, harmonic colour, M/S width, soft clipping, peak limiting and an eight-second analysis workflow. Automatic settings are starting suggestions, not a substitute for listening.
+The current prototype includes mono/stereo bus-layout support, EQ shelves, glue compression, harmonic colour, M/S width, soft clipping, peak limiting and an eight-second analysis workflow. The editor's A/B control now captures and recalls two parameter snapshots for the nine main controls plus the processing mode. Automatic settings are starting suggestions, not a substitute for listening.
+
+The v0.4 editor also uses a more compact, square-knob layout. This is an incremental visual cleanup, not yet a complete redesign. Mono support and A/B recall need to be verified in Logic Pro after building this branch.
 
 **Metering note:** the current loudness display is an RMS-based estimate, not standards-compliant integrated LUFS. Do not rely on it for delivery compliance. Always level-match and audition the result.
 
-The interface is an original MonMaster design using a dark-violet studio aesthetic, inspired by the broad workflow in the supplied reference screenshots rather than copying another product's logo or artwork.
+The interface is an original MonMaster design using a restrained dark-violet studio aesthetic, inspired by the broad workflow in the supplied reference screenshots rather than copying another product's logo or artwork.
+
+## Multi-track control roadmap
+
+A single plug-in instance inserted on Logic Pro's Stereo Out can process the master output, but a normal AU/VST plug-in cannot directly insert or instantiate arbitrary third-party plug-ins on other Logic tracks. Logic Pro owns the channel strips and plug-in insert chains.
+
+The practical architecture is:
+- MonMaster on Stereo Out for the final master-bus chain.
+- Optional MonMaster instances on individual tracks or buses for local processing.
+- A future companion/control protocol to let a central instance send parameter values to those MonMaster instances.
+- Third-party effects remain inserted and managed by Logic Pro; MonMaster can only control them if Logic or the third-party plug-in exposes a supported automation/parameter interface.
+
+This branch does not yet implement inter-instance communication or third-party plug-in hosting. Those require a separate design and validation phase.
