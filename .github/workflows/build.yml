@@ -1,0 +1,31 @@
+name: Build MonMaster
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build AU and VST3
+        run: cmake --build build --config Release --parallel 3
+      - name: Package plug-ins
+        run: |
+          set -e
+          ROOT="$PWD/package-root/Library/Audio/Plug-Ins"
+          mkdir -p "$ROOT/VST3" "$ROOT/Components"
+          cp -R build/MonMaster_artefacts/Release/VST3/MonMaster.vst3 "$ROOT/VST3/"
+          cp -R build/MonMaster_artefacts/Release/AU/MonMaster.component "$ROOT/Components/"
+          pkgbuild --root package-root --identifier audio.monmaster.plugin --version 0.3.0 --install-location / MonMaster-macOS.pkg
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: MonMaster-macOS-installer
+          path: MonMaster-macOS.pkg
+          if-no-files-found: error
