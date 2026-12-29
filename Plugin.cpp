@@ -5,14 +5,22 @@ using namespace juce;
 
 namespace MonMaster
 {
-enum Param { Input, Width, Output, Bypass, ParamCount };
-static constexpr const char* ids[] = { "input", "width", "output", "bypass" };
+enum Param { Input, Bass, Air, Glue, Color, Width, Output, Bypass, ParamCount };
+static constexpr const char* ids[] = { "input", "bass", "air", "glue", "color", "width", "output", "bypass" };
 
 static AudioProcessorValueTreeState::ParameterLayout makeParameters()
 {
     AudioProcessorValueTreeState::ParameterLayout p;
     p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Input], 1}, "Input",
         NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, "dB"));
+    p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Bass], 1}, "Bass",
+        NormalisableRange<float>(-6.0f, 6.0f, 0.1f), 0.0f, "dB"));
+    p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Air], 1}, "Air",
+        NormalisableRange<float>(-6.0f, 6.0f, 0.1f), 0.0f, "dB"));
+    p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Glue], 1}, "Glue",
+        NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, "%"));
+    p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Color], 1}, "Color",
+        NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, "%"));
     p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Width], 1}, "Stereo Width",
         NormalisableRange<float>(0.0f, 150.0f, 0.1f), 100.0f, "%"));
     p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Output], 1}, "Output",
@@ -59,13 +67,23 @@ public:
     void prepareToPlay(double sr, int) override
     {
         sampleRate = sr;
+        bassStateL = bassStateR = airStateL = airStateR = 0.0f;
+        compressorEnvelope = 0.0f;
+        limiterGain = 1.0f;
         resetAnalysis();
         inputPeak.store(-100.0f); outputPeak.store(-100.0f);
         inputRms.store(-100.0f); outputRms.store(-100.0f);
     }
 
     void releaseResources() override { analysisRunning.store(false); }
-    void reset() override { analysisRunning.store(false); analysisProgress.store(0.0f); }
+    void reset() override
+    {
+        bassStateL = bassStateR = airStateL = airStateR = 0.0f;
+        compressorEnvelope = 0.0f;
+        limiterGain = 1.0f;
+        analysisRunning.store(false);
+        analysisProgress.store(0.0f);
+    }
     void requestAnalysis() { analysisRequested.store(true); }
 
     void processBlock(AudioBuffer<float>& buffer, MidiBuffer&) override
@@ -87,11 +105,24 @@ public:
 
         const float inputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Input])->load());
         const float outputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Output])->load());
+        const float bassDb = state.getRawParameterValue(ids[Bass])->load();
+        const float airDb = state.getRawParameterValue(ids[Air])->load();
+        const float glue = state.getRawParameterValue(ids[Glue])->load() * 0.01f;
+        const float color = state.getRawParameterValue(ids[Color])->load() * 0.01f;
         const float width = state.getRawParameterValue(ids[Width])->load() * 0.01f;
+
         const bool bypassed = state.getRawParameterValue(ids[Bypass])->load() > 0.5f;
         double inSum = 0.0, outSum = 0.0, corrLR = 0.0, corrLL = 0.0, corrRR = 0.0;
         float inPk = 0.0f, outPk = 0.0f;
         const float lowCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 150.0f / (float)sampleRate);
+        const float bassCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 110.0f / (float)sampleRate);
+        const float airCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 10500.0f / (float)sampleRate);
+        const float compressorAttack = std::exp(-1.0f / (0.010f * (float)sampleRate));
+        const float compressorRelease = std::exp(-1.0f / (0.120f * (float)sampleRate));
+        const float limiterRelease = std::exp(-1.0f / (0.080f * (float)sampleRate));
+        const float limiterCeiling = Decibels::decibelsToGain(-1.0f);
+        const float bassGain = Decibels::decibelsToGain(bassDb);
+        const float airGain = Decibels::decibelsToGain(airDb);
 
         for (int i = 0; i < samples; ++i)
         {
@@ -125,6 +156,37 @@ public:
             if (!bypassed)
             {
                 left *= inputGain; right *= inputGain;
+                const float dryLeft = left;
+                bassStateL += bassCoefficient * (dryLeft - bassStateL);
+                airStateL += airCoefficient * (dryLeft - airStateL);
+                left = dryLeft + bassStateL * (bassGain - 1.0f)
+                    + (dryLeft - airStateL) * (airGain - 1.0f);
+                if (inputChannels > 1)
+                {
+                    const float dryRight = right;
+                    bassStateR += bassCoefficient * (dryRight - bassStateR);
+                    airStateR += airCoefficient * (dryRight - airStateR);
+                    right = dryRight + bassStateR * (bassGain - 1.0f)
+                        + (dryRight - airStateR) * (airGain - 1.0f);
+                }
+                if (glue > 0.0001f)
+                {
+                    const float detector = jmax(std::abs(left), std::abs(right));
+                    const float coefficient = detector > compressorEnvelope ? compressorAttack : compressorRelease;
+                    compressorEnvelope = detector + coefficient * (compressorEnvelope - detector);
+                    const float detectorDb = Decibels::gainToDecibels(jmax(compressorEnvelope, 1.0e-8f));
+                    const float overThreshold = jmax(0.0f, detectorDb + 18.0f);
+                    const float ratio = 1.0f + 3.0f * glue;
+                    const float reductionDb = jmin(12.0f, overThreshold * (1.0f - 1.0f / ratio));
+                    const float gain = Decibels::decibelsToGain(-reductionDb);
+                    left *= gain; right *= gain;
+                }
+                if (color > 0.0001f)
+                {
+                    const float wet = 0.35f * color;
+                    left = left * (1.0f - wet) + (std::tanh(left * 1.5f) / 1.5f) * wet;
+                    right = right * (1.0f - wet) + (std::tanh(right * 1.5f) / 1.5f) * wet;
+                }
                 if (inputChannels > 1)
                 {
                     const float mid = 0.5f * (left + right);
@@ -132,6 +194,14 @@ public:
                     left = mid + side; right = mid - side;
                 }
                 left *= outputGain; right *= outputGain;
+                const float samplePeak = jmax(std::abs(left), std::abs(right));
+                const float wantedLimiterGain = samplePeak > limiterCeiling
+                    ? limiterCeiling / samplePeak : 1.0f;
+                limiterGain = wantedLimiterGain < limiterGain
+                    ? wantedLimiterGain
+                    : wantedLimiterGain + limiterRelease * (limiterGain - wantedLimiterGain);
+                left *= limiterGain;
+                right *= limiterGain;
             }
             outSum += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right) : (double)left * left;
             outPk = jmax(outPk, std::abs(left), std::abs(right));
@@ -160,6 +230,8 @@ public:
     bool hasEditor() const override { return true; }
 
 private:
+    float bassStateL = 0.0f, bassStateR = 0.0f, airStateL = 0.0f, airStateR = 0.0f;
+    float compressorEnvelope = 0.0f, limiterGain = 1.0f;
     double sampleRate = 44100.0, analysisSumSquares = 0.0, analysisLowSquares = 0.0;
     int analysisSamples = 0;
     float analysisPeakLinear = 0.0f, analysisLowState = 0.0f;
@@ -238,13 +310,22 @@ public:
         configureLabel(subtitle, "MASTERING CONSOLE  /  V1", 9.0f, Colour(0xffad8be3), Font::bold);
         configureLabel(session, "STEREO  •  REAL-TIME MONITORING", 9.0f, Colour(0xffa9a2b3), Font::bold);
         addAndMakeVisible(brand); addAndMakeVisible(subtitle); addAndMakeVisible(session);
+        addAndMakeVisible(glue); addAndMakeVisible(color); addAndMakeVisible(bass); addAndMakeVisible(air);
 
         configureSlider(input, " dB", Colour(0xffad8be3), -12.0, 12.0);
         configureSlider(width, " %", Colour(0xff65d9c7), 0.0, 150.0);
         configureSlider(output, " dB", Colour(0xffef7489), -12.0, 12.0);
+        configureSlider(glue, " %", Colour(0xff79a8f3), 0.0, 100.0);
+        configureSlider(color, " %", Colour(0xfff29a61), 0.0, 100.0);
+        configureSlider(bass, " dB", Colour(0xffb3d77a), -6.0, 6.0);
+        configureSlider(air, " dB", Colour(0xffb3d77a), -6.0, 6.0);
         inputAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Input], input);
         widthAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Width], width);
         outputAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Output], output);
+        glueAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Glue], glue);
+        colorAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Color], color);
+        bassAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Bass], bass);
+        airAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Air], air);
 
         bypass.setButtonText("BYPASS");
         bypass.setClickingTogglesState(true);
@@ -330,11 +411,11 @@ public:
         moduleTitle("EQ  ·  CLIP  ·  LIMITER", margin+col+gap+16, 526, Colour(0xffb3d77a));
         g.setColour(muted); g.setFont(FontOptions(9.0f));
         g.drawText("GAIN D'ENTRÉE", 40, 355, 120, 14, Justification::centredLeft);
-        g.drawText("MODULE EN PRÉPARATION", margin+col+gap+16, 345, col-32, 20, Justification::centredLeft);
+        g.drawText("COMPRESSION DOUCE · SEUIL -18 dBFS", margin+col+gap+16, 345, col-32, 14, Justification::centredLeft);
         g.drawText("LARGEUR MID / SIDE", 40, 479, 140, 14, Justification::centredLeft);
-        g.drawText("MODULE EN PRÉPARATION", margin+col+gap+16, 469, col-32, 20, Justification::centredLeft);
+        g.drawText("SATURATION HARMONIQUE DOSÉE", margin+col+gap+16, 469, col-32, 14, Justification::centredLeft);
         g.drawText("GAIN DE SORTIE", 40, 603, 120, 14, Justification::centredLeft);
-        g.drawText("ÉGALISATION ET CONTRÔLE DES CRÊTES À VENIR", margin+col+gap+16, 593, col-32, 20, Justification::centredLeft);
+        g.drawText("BASS / AIR · SHELVES", margin+col+gap+16, 593, col-32, 14, Justification::centredLeft);
 
         const float in = Decibels::decibelsToGain(processor.inputPeak.load());
         const float out = Decibels::decibelsToGain(processor.outputPeak.load());
@@ -359,6 +440,10 @@ public:
         input.setBounds(40, 302, 110, 54);
         width.setBounds(40, 426, 110, 54);
         output.setBounds(40, 550, 110, 54);
+        glue.setBounds(w-280, 300, 110, 64);
+        color.setBounds(w-280, 424, 110, 64);
+        bass.setBounds(w-360, 548, 100, 64);
+        air.setBounds(w-230, 548, 100, 64);
         analyse.setBounds(40, 190, 220, 30);
         status.setBounds(276, 190, full-300, 30);
         progress.setBounds(276, 224, full-300, 12);
@@ -369,11 +454,12 @@ private:
     Processor& processor;
     PremiumLookAndFeel premiumLookAndFeel;
     Label brand, subtitle, session, status, metrics;
-    Slider input, width, output;
+    Slider input, width, output, glue, color, bass, air;
     TextButton bypass, autoMaster, analyse;
     ProgressBar progress { progressValue };
     double progressValue = 0.0;
     std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> inputAttachment, widthAttachment, outputAttachment;
+    std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> glueAttachment, colorAttachment, bassAttachment, airAttachment;
     std::unique_ptr<AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
 
     static void configureLabel(Label& l, const String& text, float size, Colour colour, int style)
