@@ -257,8 +257,7 @@ public:
         status.setJustificationType(Justification::centredLeft);
 
         addAndMakeVisible(progress);
-        progress.setRange(0.0, 1.0);
-        progress.setTextBoxStyle(ProgressBar::TextBoxRight, false, 70, 20);
+        // JUCE ProgressBar uses a 0.0–1.0 progress value directly.
 
         addAndMakeVisible(meters);
         meters.setColour(Label::textColourId, Colour(0xfff4f1fa));
