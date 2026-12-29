@@ -58,8 +58,11 @@ struct Processor final : AudioProcessor
     void releaseResources() override { reset(); }
     bool isBusesLayoutSupported(const BusesLayout& b) const override
     {
-        return b.getMainInputChannelSet() == AudioChannelSet::stereo()
-            && b.getMainOutputChannelSet() == AudioChannelSet::stereo();
+        const auto input = b.getMainInputChannelSet();
+        const auto output = b.getMainOutputChannelSet();
+        const bool supportedInput = input == AudioChannelSet::mono() || input == AudioChannelSet::stereo();
+        const bool supportedOutput = output == AudioChannelSet::mono() || output == AudioChannelSet::stereo();
+        return supportedInput && output == input && getBusCount(true) == 1 && getBusCount(false) == 1;
     }
     void requestAnalysis()
     {
@@ -94,9 +97,10 @@ struct Processor final : AudioProcessor
     {
         ScopedNoDenormals noDenormals;
         const int n = buffer.getNumSamples();
-        if (n == 0 || buffer.getNumChannels() < 2) return;
+        const int channels = buffer.getNumChannels();
+        if (n == 0 || channels == 0) return;
         auto* l = buffer.getWritePointer(0);
-        auto* r = buffer.getWritePointer(1);
+        auto* r = channels > 1 ? buffer.getWritePointer(1) : l;
         if (analysisRequested.exchange(false))
         {
             anaSum = anaLow = 0.0; anaPeak = 0.0f; anaSamples = 0;
@@ -182,9 +186,10 @@ struct Processor final : AudioProcessor
     void updateMeters(const AudioBuffer<float>& b)
     {
         double s=0; float p=0;
-        for(int c=0;c<2;++c) for(int i=0;i<b.getNumSamples();++i)
+        const int channels = b.getNumChannels();
+        for(int c=0;c<channels;++c) for(int i=0;i<b.getNumSamples();++i)
         { const float x=b.getSample(c,i); s+=x*x; p=jmax(p,std::abs(x)); }
-        rmsDb.store(Decibels::gainToDecibels((float)std::sqrt(s/jmax(1,2*b.getNumSamples()))));
+        rmsDb.store(Decibels::gainToDecibels((float)std::sqrt(s/jmax(1,channels*b.getNumSamples()))));
         peakDb.store(Decibels::gainToDecibels(p));
     }
     const String getName() const override { return "MonMaster"; }
@@ -248,6 +253,9 @@ struct Editor final : AudioProcessorEditor, Timer
     std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment> modeAttachment;
     String status{"Prêt. Lancez votre morceau et choisissez un mode."};
     bool showB=true;
+    float snapshots[2][10]{};
+    bool snapshotValid[2]{false, false};
+    int activeSnapshot=0;
     Colour purple{0xffa77bdf}, green{0xff54d68a}, white{0xfff5f2fa}, dark{0xff100d1c}, panel{0xff211d2b};
     Editor(Processor& p):AudioProcessorEditor(p),proc(p)
     {
@@ -264,7 +272,25 @@ struct Editor final : AudioProcessorEditor, Timer
         modeAttachment=std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(proc.state,MM::ids[Mode],modeBox);
         autoButton.onClick=[this]{proc.requestAnalysis();status="Analyse en cours : lecture du passage le plus fort (8 secondes)...";};
         bypassButton.onClick=[this]{auto* v=proc.state.getParameter(MM::ids[Bypass]);v->setValueNotifyingHost(v->getValue()<0.5f?1.0f:0.0f);};
-        compareButton.onClick=[this]{showB=!showB;status=showB?"État A affiché":"État B : utilisez vos réglages pour comparer";repaint();};
+        compareButton.onClick=[this]
+        {
+            if (!snapshotValid[0])
+            {
+                captureSnapshot(0);
+                snapshotValid[0] = true;
+                captureSnapshot(1);
+                snapshotValid[1] = true;
+                activeSnapshot = 0;
+            }
+            captureSnapshot(activeSnapshot);
+            const int next = 1 - activeSnapshot;
+            restoreSnapshot(next);
+            activeSnapshot = next;
+            showB = (activeSnapshot == 1);
+            status = showB ? "Écoute de la version B" : "Écoute de la version A";
+            compareButton.setButtonText(showB ? "A / B  •  B" : "A / B  •  A");
+            repaint();
+        };
         resetButton.onClick=[this]{for(int i=0;i<9;++i){auto* v=proc.state.getParameter(MM::ids[paramIds[i]]);v->setValueNotifyingHost(v->getDefaultValue());}status="Réglages réinitialisés.";};
         for(auto* b:{&autoButton,&bypassButton,&compareButton,&resetButton}) addAndMakeVisible(*b);
         autoButton.setColour(TextButton::buttonColourId,Colour(0xffb52b3c));
@@ -272,6 +298,20 @@ struct Editor final : AudioProcessorEditor, Timer
         startTimerHz(15);
     }
     ~Editor() override {setLookAndFeel(nullptr);}
+    void captureSnapshot(int slot)
+    {
+        for (int i = 0; i < 9; ++i)
+            snapshots[slot][i] = proc.value(paramIds[i]);
+        snapshots[slot][9] = proc.value(Mode);
+    }
+    void restoreSnapshot(int slot)
+    {
+        for (int i = 0; i < 9; ++i)
+            if (auto* p = proc.state.getParameter(MM::ids[paramIds[i]]))
+                p->setValueNotifyingHost(p->convertTo0to1(snapshots[slot][i]));
+        if (auto* p = proc.state.getParameter(MM::ids[Mode]))
+            p->setValueNotifyingHost(p->convertTo0to1(snapshots[slot][9]));
+    }
     void timerCallback() override
     {
         if(proc.analysisReady.exchange(false))
@@ -303,7 +343,9 @@ struct Editor final : AudioProcessorEditor, Timer
         g.drawText("MONMASTER",28,20,260,36,Justification::centredLeft);
         g.setColour(purple); g.setFont(FontOptions(11.0f,Font::bold));
         g.drawText("MASTERING SUITE  •  v"+String(MM::version),30,53,260,18,Justification::centredLeft);
-        drawEye(g,getWidth()-210,28,76,37,false); drawEye(g,getWidth()-116,28,76,37,true);
+        g.setColour(purple.withAlpha(0.9f));
+        g.setFont(FontOptions(12.0f, Font::bold));
+        g.drawText("CONTROL ROOM  /  MASTER BUS", getWidth()-300, 30, 260, 24, Justification::centredRight);
         g.setColour(Colour(0xff393146)); g.fillRoundedRectangle(24,78,getWidth()-48,36,8);
         g.setColour(green); g.setFont(FontOptions(12.0f,Font::bold));
         g.drawText("INPUT",34,78,56,36,Justification::centredLeft);
@@ -329,13 +371,19 @@ struct Editor final : AudioProcessorEditor, Timer
         modeBox.setBounds(30,218,170,28);
         autoButton.setBounds(220,218,150,28); compareButton.setBounds(380,218,100,28);
         bypassButton.setBounds(w-230,218,95,28); resetButton.setBounds(w-125,218,95,28);
-        const int gap=8, margin=24, cols=3, cell=(w-2*margin-2*gap)/cols;
-        const int startY=268, rowH=(top-370)/3;
+        const int margin=28, cols=3, gap=18;
+        const int cell=(w-2*margin-2*gap)/cols;
+        const int startY=286;
+        const int availableH=top-startY-104;
+        const int rowH=availableH/3;
         for(int i=0;i<9;++i)
         {
-            int row=i/3,col=i%3;
-            int x=margin+col*(cell+gap), y=startY+row*rowH;
-            controls[i].setBounds(x+8,y+18,cell-16,jmax(110,rowH-26));
+            const int row=i/3, col=i%3;
+            const int x=margin+col*(cell+gap);
+            const int y=startY+row*rowH;
+            const int knobSize=jmin(cell-22, rowH-28);
+            const int knobX=x+(cell-knobSize)/2;
+            controls[i].setBounds(knobX, y+4, knobSize, knobSize);
         }
     }
 };
