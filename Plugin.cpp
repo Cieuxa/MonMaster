@@ -245,6 +245,7 @@ struct Editor final : AudioProcessorEditor, Timer
     const char* labels[9]={"AMOUNT","GLUE","DETAIL","COLOR","WIDTH","BASS","AIR","CLIP","LIMITER"};
     TextButton autoButton{"AUTO MASTER"}, bypassButton{"BYPASS"}, compareButton{"A / B"}, resetButton{"RESET"};
     ComboBox modeBox;
+    std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment> modeAttachment;
     String status{"Prêt. Lancez votre morceau et choisissez un mode."};
     bool showB=true;
     Colour purple{0xffa77bdf}, green{0xff54d68a}, white{0xfff5f2fa}, dark{0xff100d1c}, panel{0xff211d2b};
@@ -260,6 +261,7 @@ struct Editor final : AudioProcessorEditor, Timer
             attachments[i]=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,MM::ids[paramIds[i]],s);
         }
         modeBox.addItemList({"CLEAN","PUNCHY","ACOUSTIC","CLIP"},1); addAndMakeVisible(modeBox);
+        modeAttachment=std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(proc.state,MM::ids[Mode],modeBox);
         autoButton.onClick=[this]{proc.requestAnalysis();status="Analyse en cours : lecture du passage le plus fort (8 secondes)...";};
         bypassButton.onClick=[this]{auto* v=proc.state.getParameter(MM::ids[Bypass]);v->setValueNotifyingHost(v->getValue()<0.5f?1.0f:0.0f);};
         compareButton.onClick=[this]{showB=!showB;status=showB?"État A affiché":"État B : utilisez vos réglages pour comparer";repaint();};
