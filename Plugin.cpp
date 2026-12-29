@@ -3,7 +3,7 @@
 using namespace juce;
 
 namespace MM {
-static constexpr auto version = "0.3.0";
+static constexpr auto version = "0.5.0";
 enum { Spectral, Glue, Detail, Color, Width, Bass, Air, Clip, Limiter, Mode, Bypass, ParamCount };
 static const char* ids[] = { "spectral", "glue", "detail", "color", "width", "bass", "air", "clip", "limiter", "mode", "bypass" };
 
@@ -22,7 +22,7 @@ static AudioProcessorValueTreeState::ParameterLayout makeParams()
     f(ids[Width], "Width", 50, 150, 100, "%");
     f(ids[Bass], "Bass", -6, 6, 0, "dB");
     f(ids[Air], "Air", -6, 6, 0, "dB");
-    f(ids[Clip], "Clip", -12, 0, -6, "dB");
+    f(ids[Clip], "Clip", 0, 100, 0, "%");
     f(ids[Limiter], "Limiter", 0, 12, 0, "dB");
     p.add(std::make_unique<AudioParameterChoice>(ParameterID{ids[Mode],1}, "Mode",
         StringArray{"CLEAN","PUNCHY","ACOUSTIC","CLIP"}, 0));
@@ -81,8 +81,7 @@ struct Processor final : AudioProcessor
         const float glue[] = {28, 48, 18, 38};
         const float detail[] = {35, 62, 28, 50};
         const float color[] = {8, 22, 5, 28};
-        const float clip[] = {-6, -3, -9, -1.5f};
-        const float target[] = {-14, -11, -16, -10};
+        const float clip[] = {0, 0, 0, 0};
         auto set = [this](int i, float v)
         {
             if (auto* p = state.getParameter(ids[i]))
@@ -93,7 +92,8 @@ struct Processor final : AudioProcessor
         set(Glue, glue[mode]); set(Detail, detail[mode]); set(Color, color[mode]);
         set(Width, mode == 2 ? 104.0f : 110.0f);
         set(Clip, clip[mode]);
-        set(Limiter, jlimit(0.0f, 10.0f, target[mode] - r + 3.0f));
+        const float measuredPeakDb = Decibels::gainToDecibels(jmax(analysisPeak.load(), 1.0e-7f));
+        set(Limiter, jlimit(0.0f, 3.0f, -6.0f - measuredPeakDb));
     }
 
     void processBlock(AudioBuffer<float>& buffer, MidiBuffer&) override
@@ -144,7 +144,7 @@ struct Processor final : AudioProcessor
         const float detail = value(Detail) * 0.01f;
         const float color = value(Color) * 0.01f;
         const float width = value(Width) * 0.01f;
-        const float clipDrive = Decibels::decibelsToGain(-value(Clip));
+        const float clipAmount = value(Clip) * 0.01f;
         const float outputGain = Decibels::decibelsToGain(value(Limiter));
         const float attack = std::exp(-1.0f / (0.012f * (float)sampleRate));
         const float release = std::exp(-1.0f / (0.16f * (float)sampleRate));
@@ -168,18 +168,25 @@ struct Processor final : AudioProcessor
             }
             const float mid = 0.5f*(a+b), side = 0.5f*(a-b)*width;
             a = mid+side; b=mid-side;
-            a *= clipDrive * outputGain; b *= clipDrive * outputGain;
-            a = std::tanh(a) * 0.98f; b = std::tanh(b) * 0.98f;
+            a *= outputGain; b *= outputGain;
+            if (clipAmount > 0.0001f)
+            {
+                const float drive = 1.0f + 2.0f * clipAmount;
+                const float wetA = std::tanh(a * drive) / std::tanh(drive);
+                const float wetB = std::tanh(b * drive) / std::tanh(drive);
+                a += clipAmount * (wetA - a);
+                b += clipAmount * (wetB - b);
+            }
             const float top = jmax(std::abs(a),std::abs(b));
             const float wanted = top > ceiling ? ceiling/top : 1.0f;
             limiterEnv = wanted < limiterEnv ? wanted : wanted + limRelease*(limiterEnv-wanted);
             l[i] = a*limiterEnv; r[i] = b*limiterEnv;
-            sum += 0.5*((double)l[i]*l[i]+(double)r[i]*r[i]);
+            sum += channels > 1 ? 0.5*((double)l[i]*l[i]+(double)r[i]*r[i]) : (double)l[i]*l[i];
             peak = jmax(peak,std::abs(l[i]),std::abs(r[i]));
             const float m=0.5f*(l[i]+r[i]), s=0.5f*(l[i]-r[i]);
             midEnergy += m*m; sideEnergy += s*s;
         }
-        const float rms = (float)std::sqrt(sum / n);
+        const float rms = (float)std::sqrt(sum / (double)n);
         blockRms = rms;
         rmsDb.store(Decibels::gainToDecibels(rms));
         peakDb.store(Decibels::gainToDecibels(peak));
@@ -368,9 +375,9 @@ struct Editor final : AudioProcessorEditor, Timer
         g.drawText(status,24,getHeight()-78,getWidth()-48,22,Justification::centred);
         g.setColour(panel); g.fillRoundedRectangle(20,getHeight()-48,getWidth()-40,30,7);
         g.setColour(white.withAlpha(0.75f)); g.setFont(FontOptions(11.0f));
-        g.drawText("LUFS*  "+String(proc.rmsDb.load(),1)+"     PEAK  "+String(proc.peakDb.load(),1)+" dBFS     DYNAMICS  "+String(proc.dynamicRange.load(),1)+" dB     STEREO  "+String(proc.stereoPct.load(),0)+"%",28,getHeight()-48,getWidth()-56,30,Justification::centred);
+        g.drawText("RMS  "+String(proc.rmsDb.load(),1)+" dBFS     PEAK  "+String(proc.peakDb.load(),1)+" dBFS     DYNAMICS  "+String(proc.dynamicRange.load(),1)+" dB     STEREO  "+String(proc.stereoPct.load(),0)+"%",28,getHeight()-48,getWidth()-56,30,Justification::centred);
         g.setColour(purple.withAlpha(0.7f)); g.setFont(FontOptions(9.0f));
-        g.drawText("*RMS-based estimate, not standards-compliant integrated LUFS",22,getHeight()-18,getWidth()-44,14,Justification::centred);
+        g.drawText("RMS and sample peak meters only — LUFS / true-peak analysis not implemented yet",22,getHeight()-18,getWidth()-44,14,Justification::centred);
     }
     void resized() override
     {
