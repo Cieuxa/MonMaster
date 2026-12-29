@@ -422,8 +422,8 @@ private:
     Label brand, subtitle, session, status, metrics;
     Slider input, width, output, glue, color, bass, air;
     TextButton bypass, autoMaster, analyse;
-    ProgressBar progress { progressValue };
     double progressValue = 0.0;
+    ProgressBar progress { progressValue };
     bool analysisWaiting = false;
     int analysisWaitTicks = 0;
     double lastAnalysisProgress = 0.0;
