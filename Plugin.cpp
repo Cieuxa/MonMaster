@@ -82,7 +82,6 @@ struct Processor final : AudioProcessor
         const float detail[] = {35, 62, 28, 50};
         const float color[] = {8, 22, 5, 28};
         const float clip[] = {0, 0, 0, 0};
-        const float target[] = {-14, -11, -16, -10};
         auto set = [this](int i, float v)
         {
             if (auto* p = state.getParameter(ids[i]))
@@ -93,7 +92,8 @@ struct Processor final : AudioProcessor
         set(Glue, glue[mode]); set(Detail, detail[mode]); set(Color, color[mode]);
         set(Width, mode == 2 ? 104.0f : 110.0f);
         set(Clip, clip[mode]);
-        set(Limiter, jlimit(0.0f, 10.0f, target[mode] - r + 3.0f));
+        const float measuredPeakDb = Decibels::gainToDecibels(jmax(analysisPeak.load(), 1.0e-7f));
+        set(Limiter, jlimit(0.0f, 3.0f, -6.0f - measuredPeakDb));
     }
 
     void processBlock(AudioBuffer<float>& buffer, MidiBuffer&) override
