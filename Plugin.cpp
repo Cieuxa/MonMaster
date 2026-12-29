@@ -112,6 +112,7 @@ public:
         const float inputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Input])->load());
         const float outputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Output])->load());
         const float width = state.getRawParameterValue(ids[Width])->load() * 0.01f;
+        const int analysisTargetSamples = jmax(1, (int)(sampleRate * 8.0));
 
         const bool bypassed = state.getRawParameterValue(ids[Bypass])->load() > 0.5f;
         double inSum = 0.0, outSum = 0.0, corrLR = 0.0, corrLL = 0.0, corrRR = 0.0;
@@ -129,8 +130,7 @@ public:
                 analysisSumSquares += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right) : (double)left * left;
                 analysisPeakLinear = jmax(analysisPeakLinear, std::abs(left), std::abs(right));
                 ++analysisSamples;
-                const int targetSamples = jmax(1, (int)(sampleRate * 8.0));
-                if (analysisSamples >= targetSamples)
+                if (analysisSamples >= analysisTargetSamples)
                 {
                     const double mean = analysisSumSquares / (double)analysisSamples;
                     const float measuredPeakDb = Decibels::gainToDecibels(jmax(analysisPeakLinear, 1.0e-9f));
@@ -142,7 +142,6 @@ public:
                     analysisRunning.store(false);
                     analysisComplete.store(true);
                 }
-                else analysisProgress.store((float)analysisSamples / (float)targetSamples);
             }
 
             if (!bypassed)
@@ -165,6 +164,10 @@ public:
             if (inputChannels > 0) buffer.setSample(0, i, left);
             if (inputChannels > 1) buffer.setSample(1, i, right);
         }
+
+        if (analysisRunning.load())
+            analysisProgress.store(jlimit(0.0f, 1.0f,
+                (float)analysisSamples / (float)analysisTargetSamples));
 
         inputRms.store(Decibels::gainToDecibels((float)std::sqrt(inSum / (double)samples)));
         outputRms.store(Decibels::gainToDecibels((float)std::sqrt(outSum / (double)samples)));
@@ -291,13 +294,13 @@ public:
         bypassAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(processor.state, ids[Bypass], bypass);
         addAndMakeVisible(bypass);
 
-        autoMaster.setButtonText("AUTO  ·  NON DISPONIBLE");
+        autoMaster.setButtonText("AUTO  ·  INACTIF");
         autoMaster.setEnabled(false);
         autoMaster.setColour(TextButton::buttonColourId, Colour(0xff3a2634));
         autoMaster.setColour(TextButton::textColourOffId, Colour(0xffbda9b5));
         addAndMakeVisible(autoMaster);
 
-        analyse.setButtonText("ANALYSER NIVEAU / DYNAMIQUE  ·  8 S");
+        analyse.setButtonText("MESURER LE SIGNAL  ·  8 S");
         analyse.setColour(TextButton::buttonColourId, Colour(0xff3b2b50));
         analyse.setColour(TextButton::textColourOffId, Colour(0xfff4f1fa));
         analyse.onClick = [this]
@@ -362,8 +365,8 @@ public:
             g.setColour(muted); g.setFont(FontOptions(8.0f));
             g.drawText(String(db,1)+" dBFS", x+barW+8, y-3, 70, 14, Justification::centredLeft);
         };
-        liveMeter(153, "RMS", processor.inputRms.load(), purple);
-        liveMeter(181, "CRÊTE", processor.inputPeak.load(), Colour(0xff65d9c7));
+        liveMeter(148, "RMS", processor.inputRms.load(), purple);
+        liveMeter(174, "CRÊTE", processor.inputPeak.load(), Colour(0xff65d9c7));
 
         moduleTitle("INPUT GAIN", 40, 278, purple);
         moduleTitle("DYNAMIQUE  /  EN RÉVISION", margin+col+gap+16, 278, Colour(0xff79a8f3));
@@ -407,9 +410,9 @@ public:
         color.setBounds(rightX+12, 410, 132, 84);
         bass.setBounds(rightX+8, 534, 132, 84);
         air.setBounds(rightX+col-140, 534, 132, 84);
-        analyse.setBounds(40, 190, 220, 30);
-        status.setBounds(276, 190, full-300, 30);
-        progress.setBounds(276, 224, full-300, 12);
+        analyse.setBounds(40, 198, 220, 30);
+        status.setBounds(276, 198, full-300, 30);
+        progress.setBounds(276, 232, full-300, 10);
         metrics.setBounds(40, 674, full-80, 18);
     }
 
@@ -465,13 +468,13 @@ private:
             const float crestDb = processor.analysisCrestDb.load();
             String advice;
             if (peakDb > -1.0f)
-                advice = "Crêtes proches de 0 dBFS : baisse le gain avant tout traitement.";
+                advice = "Pics proches de 0 : baisse le gain d'entrée.";
             else if (crestDb < 6.0f)
-                advice = "Signal déjà dense : évite d'ajouter de la compression sans A/B à niveau égal.";
+                advice = "Signal dense : n'ajoute pas de compression sans A/B égalisé.";
             else if (crestDb > 14.0f)
-                advice = "Fort facteur de crête : inspecte les transitoires avant compression.";
+                advice = "Pics marqués : vérifie les transitoires avant compression.";
             else
-                advice = "Pas de correction dynamique évidente selon ces seules mesures.";
+                advice = "Pas de correction dynamique évidente.";
             status.setText("RMS "+String(rmsDb,1)+" · Pic "+String(peakDb,1)
                 +" · Crest "+String(crestDb,1)+" dB — "+advice,dontSendNotification);
         }
