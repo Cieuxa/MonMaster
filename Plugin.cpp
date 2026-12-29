@@ -172,6 +172,59 @@ private:
     }
 };
 
+class PremiumLookAndFeel final : public LookAndFeel_V4
+{
+public:
+    void drawRotarySlider(Graphics& g, int x, int y, int width, int height,
+                          float sliderPos, float startAngle, float endAngle,
+                          Slider& slider) override
+    {
+        const float side = (float) jmin(width, height);
+        const float radius = side * 0.39f;
+        const float cx = (float) x + (float) width * 0.5f;
+        const float cy = (float) y + (float) height * 0.46f;
+        const float angle = startAngle + sliderPos * (endAngle - startAngle);
+
+        g.setColour(Colour(0x55000000));
+        g.fillEllipse(cx - radius - 1.0f, cy - radius + 3.0f,
+                      (radius + 1.0f) * 2.0f, (radius + 1.0f) * 2.0f);
+
+        g.setGradientFill(ColourGradient(Colour(0xff30283d), cx, cy - radius,
+                                         Colour(0xff111019), cx, cy + radius, false));
+        g.fillEllipse(cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
+
+        g.setColour(Colour(0xff51465f));
+        g.drawEllipse(cx - radius, cy - radius, radius * 2.0f, radius * 2.0f, 1.2f);
+
+        const float arcRadius = radius + 5.0f;
+        Path track;
+        track.addCentredArc(cx, cy, arcRadius, arcRadius, 0.0f,
+                            startAngle, endAngle, true);
+        g.setColour(Colour(0xff393143));
+        g.strokePath(track, PathStrokeType(3.0f, PathStrokeType::curved,
+                                           PathStrokeType::rounded));
+
+        Path valueArc;
+        valueArc.addCentredArc(cx, cy, arcRadius, arcRadius, 0.0f,
+                               startAngle, angle, true);
+        const Colour accent = slider.findColour(Slider::rotarySliderFillColourId);
+        g.setColour(accent);
+        g.strokePath(valueArc, PathStrokeType(3.2f, PathStrokeType::curved,
+                                              PathStrokeType::rounded));
+
+        const float pointerLength = radius * 0.64f;
+        const float pointerWidth = 2.6f;
+        Path pointer;
+        pointer.addRoundedRectangle(-pointerWidth * 0.5f, -radius * 0.78f,
+                                    pointerWidth, pointerLength, 1.2f);
+        g.setColour(Colour(0xfff4f1fa));
+        g.fillPath(pointer, AffineTransform::rotation(angle).translated(cx, cy));
+
+        g.setColour(Colour(0xff756b80));
+        g.fillEllipse(cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+    }
+};
+
 class Editor final : public AudioProcessorEditor, private Timer
 {
 public:
@@ -314,6 +367,7 @@ public:
 
 private:
     Processor& processor;
+    PremiumLookAndFeel premiumLookAndFeel;
     Label brand, subtitle, session, status, metrics;
     Slider input, width, output;
     TextButton bypass, autoMaster, analyse;
@@ -328,8 +382,9 @@ private:
         l.setFont(FontOptions(size, style));
         l.setColour(Label::textColourId, colour);
     }
-    static void configureSlider(Slider& s, const String& suffix, Colour accent, double lo, double hi)
+    void configureSlider(Slider& s, const String& suffix, Colour accent, double lo, double hi)
     {
+        s.setLookAndFeel(&premiumLookAndFeel);
         s.setSliderStyle(Slider::RotaryHorizontalVerticalDrag);
         s.setTextBoxStyle(Slider::TextBoxBelow, false, 66, 18);
         s.setRange(lo, hi, 0.1); s.setTextValueSuffix(suffix);
