@@ -256,17 +256,17 @@ public:
         moduleTitle("SPECTRAL  /  ANALYSEUR", 40, 100, purple);
         g.setColour(muted); g.setFont(FontOptions(9.0f));
         g.drawText("Analyseur fréquentiel temps réel — prochaine étape", 40, 121, full-32, 16, Justification::centredLeft);
-        const int graphX=40, graphY=151, graphW=full-64, graphH=76;
+        const int graphX=40, graphY=145, graphW=full-64;
         g.setColour(Colour(0xff262131));
-        for(int i=0;i<4;++i) g.drawHorizontalLine(graphY+i*24, (float)graphX, (float)(graphX+graphW));
+        for(int i=0;i<4;++i) g.drawHorizontalLine(graphY+i*13, (float)graphX, (float)(graphX+graphW));
         g.setColour(Colour(0xff44365b));
         Path guide; guide.startNewSubPath((float)graphX, (float)(graphY+45));
-        guide.lineTo((float)(graphX+graphW*.18), (float)(graphY+42));
-        guide.lineTo((float)(graphX+graphW*.35), (float)(graphY+38));
-        guide.lineTo((float)(graphX+graphW*.53), (float)(graphY+40));
-        guide.lineTo((float)(graphX+graphW*.70), (float)(graphY+34));
-        guide.lineTo((float)(graphX+graphW*.86), (float)(graphY+39));
-        guide.lineTo((float)(graphX+graphW), (float)(graphY+31));
+        guide.lineTo((float)(graphX+graphW*.18), (float)(graphY+23));
+        guide.lineTo((float)(graphX+graphW*.35), (float)(graphY+19));
+        guide.lineTo((float)(graphX+graphW*.53), (float)(graphY+21));
+        guide.lineTo((float)(graphX+graphW*.70), (float)(graphY+15));
+        guide.lineTo((float)(graphX+graphW*.86), (float)(graphY+20));
+        guide.lineTo((float)(graphX+graphW), (float)(graphY+13));
         g.strokePath(guide, PathStrokeType(1.5f));
 
         moduleTitle("INPUT GAIN", 40, 278, purple);
