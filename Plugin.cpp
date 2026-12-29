@@ -29,7 +29,7 @@ public:
     std::atomic<float> inputPeak { -100.0f }, outputPeak { -100.0f };
     std::atomic<float> inputRms { -100.0f }, outputRms { -100.0f };
     std::atomic<float> correlation { 1.0f }, analysisProgress { 0.0f };
-    std::atomic<bool> analysisRunning { false }, analysisComplete { false };
+    std::atomic<bool> analysisRunning { false }, analysisComplete { false }, analysisRequested { false };
     std::atomic<float> analysisRmsDb { -100.0f }, analysisPeakDb { -100.0f };
     std::atomic<float> analysisLowRatio { 0.0f };
 
@@ -82,14 +82,7 @@ public:
 
     void requestAnalysis()
     {
-        analysisSumSquares = 0.0;
-        analysisLowSquares = 0.0;
-        analysisSamples = 0;
-        analysisPeakLinear = 0.0f;
-        analysisLowState = 0.0f;
-        analysisProgress.store(0.0f);
-        analysisComplete.store(false);
-        analysisRunning.store(true);
+        analysisRequested.store(true);
     }
 
     void processBlock(AudioBuffer<float>& buffer, MidiBuffer&) override
@@ -101,6 +94,15 @@ public:
             return;
 
         const int inputChannels = jmin(channels, getTotalNumInputChannels());
+        if (analysisRequested.exchange(false))
+        {
+            analysisSumSquares = analysisLowSquares = 0.0;
+            analysisSamples = 0;
+            analysisPeakLinear = analysisLowState = 0.0f;
+            analysisProgress.store(0.0f);
+            analysisComplete.store(false);
+            analysisRunning.store(true);
+        }
         const float inputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Input])->load());
         const float outputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Output])->load());
         const float width = state.getRawParameterValue(ids[Width])->load() * 0.01f;
@@ -206,6 +208,7 @@ private:
         analysisSamples = 0;
         analysisPeakLinear = analysisLowState = 0.0f;
         analysisRunning.store(false);
+        analysisRequested.store(false);
         analysisProgress.store(0.0f);
         analysisComplete.store(false);
     }
