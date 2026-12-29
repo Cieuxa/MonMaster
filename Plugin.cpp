@@ -296,13 +296,22 @@ public:
         configureLabel(subtitle, "MASTERING CONSOLE  /  V1", 9.0f, Colour(0xffad8be3), Font::bold);
         configureLabel(session, "STEREO  •  REAL-TIME MONITORING", 9.0f, Colour(0xffa9a2b3), Font::bold);
         addAndMakeVisible(brand); addAndMakeVisible(subtitle); addAndMakeVisible(session);
+        addAndMakeVisible(glue); addAndMakeVisible(color); addAndMakeVisible(bass); addAndMakeVisible(air);
 
         configureSlider(input, " dB", Colour(0xffad8be3), -12.0, 12.0);
         configureSlider(width, " %", Colour(0xff65d9c7), 0.0, 150.0);
         configureSlider(output, " dB", Colour(0xffef7489), -12.0, 12.0);
+        configureSlider(glue, " %", Colour(0xff79a8f3), 0.0, 100.0);
+        configureSlider(color, " %", Colour(0xfff29a61), 0.0, 100.0);
+        configureSlider(bass, " dB", Colour(0xffb3d77a), -6.0, 6.0);
+        configureSlider(air, " dB", Colour(0xffb3d77a), -6.0, 6.0);
         inputAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Input], input);
         widthAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Width], width);
         outputAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Output], output);
+        glueAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Glue], glue);
+        colorAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Color], color);
+        bassAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Bass], bass);
+        airAttachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(processor.state, ids[Air], air);
 
         bypass.setButtonText("BYPASS");
         bypass.setClickingTogglesState(true);
@@ -388,11 +397,11 @@ public:
         moduleTitle("EQ  ·  CLIP  ·  LIMITER", margin+col+gap+16, 526, Colour(0xffb3d77a));
         g.setColour(muted); g.setFont(FontOptions(9.0f));
         g.drawText("GAIN D'ENTRÉE", 40, 355, 120, 14, Justification::centredLeft);
-        g.drawText("MODULE EN PRÉPARATION", margin+col+gap+16, 345, col-32, 20, Justification::centredLeft);
+        g.drawText("COMPRESSION DOUCE · SEUIL -18 dBFS", margin+col+gap+16, 345, col-32, 14, Justification::centredLeft);
         g.drawText("LARGEUR MID / SIDE", 40, 479, 140, 14, Justification::centredLeft);
-        g.drawText("MODULE EN PRÉPARATION", margin+col+gap+16, 469, col-32, 20, Justification::centredLeft);
+        g.drawText("SATURATION HARMONIQUE DOSÉE", margin+col+gap+16, 469, col-32, 14, Justification::centredLeft);
         g.drawText("GAIN DE SORTIE", 40, 603, 120, 14, Justification::centredLeft);
-        g.drawText("ÉGALISATION ET CONTRÔLE DES CRÊTES À VENIR", margin+col+gap+16, 593, col-32, 20, Justification::centredLeft);
+        g.drawText("BASS / AIR · SHELVES", margin+col+gap+16, 593, col-32, 14, Justification::centredLeft);
 
         const float in = Decibels::decibelsToGain(processor.inputPeak.load());
         const float out = Decibels::decibelsToGain(processor.outputPeak.load());
@@ -417,6 +426,10 @@ public:
         input.setBounds(40, 302, 110, 54);
         width.setBounds(40, 426, 110, 54);
         output.setBounds(40, 550, 110, 54);
+        glue.setBounds(w-280, 300, 110, 64);
+        color.setBounds(w-280, 424, 110, 64);
+        bass.setBounds(w-360, 548, 100, 64);
+        air.setBounds(w-230, 548, 100, 64);
         analyse.setBounds(40, 190, 220, 30);
         status.setBounds(276, 190, full-300, 30);
         progress.setBounds(276, 224, full-300, 12);
@@ -427,11 +440,12 @@ private:
     Processor& processor;
     PremiumLookAndFeel premiumLookAndFeel;
     Label brand, subtitle, session, status, metrics;
-    Slider input, width, output;
+    Slider input, width, output, glue, color, bass, air;
     TextButton bypass, autoMaster, analyse;
     ProgressBar progress { progressValue };
     double progressValue = 0.0;
     std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> inputAttachment, widthAttachment, outputAttachment;
+    std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> glueAttachment, colorAttachment, bassAttachment, airAttachment;
     std::unique_ptr<AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
 
     static void configureLabel(Label& l, const String& text, float size, Colour colour, int style)
