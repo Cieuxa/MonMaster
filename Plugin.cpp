@@ -45,6 +45,7 @@ struct Processor final : AudioProcessor
     float blockRms = 0.0f;
     float abSnapshots[2][10]{};
     bool abSnapshotValid[2]{false, false};
+    int abActiveSnapshot = 0;
 
     Processor() : AudioProcessor(BusesProperties().withInput("Input", AudioChannelSet::stereo(), true)
         .withOutput("Output", AudioChannelSet::stereo(), true)) {}
@@ -255,7 +256,6 @@ struct Editor final : AudioProcessorEditor, Timer
     std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment> modeAttachment;
     String status{"Prêt. Lancez votre morceau et choisissez un mode."};
     bool showB=true;
-    int activeSnapshot=0;
     Colour purple{0xffa77bdf}, green{0xff54d68a}, white{0xfff5f2fa}, dark{0xff100d1c}, panel{0xff211d2b};
     Editor(Processor& p):AudioProcessorEditor(p),proc(p)
     {
@@ -280,13 +280,13 @@ struct Editor final : AudioProcessorEditor, Timer
                 proc.abSnapshotValid[0] = true;
                 captureSnapshot(1);
                 proc.abSnapshotValid[1] = true;
-                activeSnapshot = 0;
+                proc.abActiveSnapshot = 0;
             }
-            captureSnapshot(activeSnapshot);
-            const int next = 1 - activeSnapshot;
+            captureSnapshot(proc.abActiveSnapshot);
+            const int next = 1 - proc.abActiveSnapshot;
             restoreSnapshot(next);
-            activeSnapshot = next;
-            showB = (activeSnapshot == 1);
+            proc.abActiveSnapshot = next;
+            showB = (proc.abActiveSnapshot == 1);
             status = showB ? "Écoute de la version B" : "Écoute de la version A";
             compareButton.setButtonText(showB ? "A / B  •  B" : "A / B  •  A");
             repaint();
