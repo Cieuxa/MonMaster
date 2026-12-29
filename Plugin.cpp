@@ -75,8 +75,7 @@ public:
     void releaseResources() override { analysisRunning.store(false); }
     void reset() override
     {
-        analysisRunning.store(false);
-        analysisProgress.store(0.0f);
+        resetAnalysis();
     }
     void requestAnalysis()
     {
