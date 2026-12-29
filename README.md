@@ -2,25 +2,62 @@
 
 MonMaster is an original stereo mastering plug-in built with JUCE 8.
 
-## Formats
-- macOS: VST3 and Audio Unit (AU)
-- Windows/Linux: VST3 (build locally with CMake)
+## Logic Pro on Apple Silicon (recommended)
 
-## Build
-Requires CMake 3.22+, a C++17 compiler and an internet connection on the first configure (JUCE is fetched by CMake).
+Build the Audio Unit (AU) natively for Apple Silicon. On an M-series Mac, CMake uses the host architecture by default; do not force `x86_64` or run Terminal under Rosetta.
+
+Requirements:
+- macOS on Apple Silicon (M1/M2/M3/M4)
+- Xcode Command Line Tools: `xcode-select --install`
+- CMake 3.22+: `brew install cmake`
+
+Build from Terminal:
 
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release
+git clone -b feat/monmaster-mastering-suite https://github.com/Cieuxa/MonMaster.git
+cd MonMaster
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 ```
 
-On macOS, the plug-ins are created in `build/MonMaster_artefacts/Release/`.
-Copy `MonMaster.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and/or `MonMaster.component` to `~/Library/Audio/Plug-Ins/Components/`.
+Install the AU component for Logic Pro:
 
-## Current processing
-Stereo EQ shelves, glue compression, harmonic colour, M/S width, soft clipping and peak limiting. Auto Master listens to eight seconds of playback and proposes starting settings for the selected style.
+```bash
+mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+ditto "build/MonMaster_artefacts/Release/AU/MonMaster.component" "$HOME/Library/Audio/Plug-Ins/Components/MonMaster.component"
+```
 
-**Metering note:** the current loudness display is an RMS-based estimate labelled as a convenience, not a standards-compliant integrated LUFS meter. Always level-match and audition the result. The automatic settings are suggestions, not a substitute for listening.
+Then quit and reopen Logic Pro. In Logic Pro, open Plug-in Manager and search for **MonMaster**. If it does not appear, select it and choose **Reset & Rescan Selection**. You can validate the AU from Terminal with:
 
-## Development
-The interface is an original MonMaster design using a dark violet studio aesthetic. It is inspired by the broad workflow in the supplied reference screenshots, not a copy of another product's logo or artwork.
+```bash
+auval -v aufx Mm01 Mnms
+```
+
+If Gatekeeper or quarantine prevents loading a locally built component, inspect the macOS security message first. Only remove quarantine from this locally built component if you trust the source and built it yourself:
+
+```bash
+xattr -dr com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/Components/MonMaster.component"
+```
+
+## VST3 (optional)
+
+The same build also creates VST3. To install it for other compatible hosts:
+
+```bash
+mkdir -p "$HOME/Library/Audio/Plug-Ins/VST3"
+ditto "build/MonMaster_artefacts/Release/VST3/MonMaster.vst3" "$HOME/Library/Audio/Plug-Ins/VST3/MonMaster.vst3"
+```
+
+## Build architecture
+
+- Local Apple Silicon build: native host architecture (normally arm64).
+- GitHub Actions macOS build: explicitly targets arm64.
+- For an Intel Mac, configure separately with `-DCMAKE_OSX_ARCHITECTURES=x86_64`.
+
+## Current processing and limitations
+
+The current prototype includes stereo EQ, glue compression, harmonic colour, M/S width, soft clipping, peak limiting and an eight-second analysis workflow. Automatic settings are starting suggestions, not a substitute for listening.
+
+**Metering note:** the current loudness display is an RMS-based estimate, not standards-compliant integrated LUFS. Do not rely on it for delivery compliance. Always level-match and audition the result.
+
+The interface is an original MonMaster design using a dark-violet studio aesthetic, inspired by the broad workflow in the supplied reference screenshots rather than copying another product's logo or artwork.
