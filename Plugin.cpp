@@ -5,14 +5,22 @@ using namespace juce;
 
 namespace MonMaster
 {
-enum Param { Input, Width, Output, Bypass, ParamCount };
-static constexpr const char* ids[] = { "input", "width", "output", "bypass" };
+enum Param { Input, Bass, Air, Glue, Color, Width, Output, Bypass, ParamCount };
+static constexpr const char* ids[] = { "input", "bass", "air", "glue", "color", "width", "output", "bypass" };
 
 static AudioProcessorValueTreeState::ParameterLayout makeParameters()
 {
     AudioProcessorValueTreeState::ParameterLayout p;
     p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Input], 1}, "Input",
         NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, "dB"));
+    p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Bass], 1}, "Bass",
+        NormalisableRange<float>(-6.0f, 6.0f, 0.1f), 0.0f, "dB"));
+    p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Air], 1}, "Air",
+        NormalisableRange<float>(-6.0f, 6.0f, 0.1f), 0.0f, "dB"));
+    p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Glue], 1}, "Glue",
+        NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, "%"));
+    p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Color], 1}, "Color",
+        NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, "%"));
     p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Width], 1}, "Stereo Width",
         NormalisableRange<float>(0.0f, 150.0f, 0.1f), 100.0f, "%"));
     p.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[Output], 1}, "Output",
@@ -59,6 +67,7 @@ public:
     void prepareToPlay(double sr, int) override
     {
         sampleRate = sr;
+        bassL.reset(); bassR.reset(); airL.reset(); airR.reset();
         resetAnalysis();
         inputPeak.store(-100.0f); outputPeak.store(-100.0f);
         inputRms.store(-100.0f); outputRms.store(-100.0f);
@@ -87,8 +96,20 @@ public:
 
         const float inputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Input])->load());
         const float outputGain = Decibels::decibelsToGain(state.getRawParameterValue(ids[Output])->load());
+        const float bassDb = state.getRawParameterValue(ids[Bass])->load();
+        const float airDb = state.getRawParameterValue(ids[Air])->load();
+        const float glue = state.getRawParameterValue(ids[Glue])->load() * 0.01f;
+        const float color = state.getRawParameterValue(ids[Color])->load() * 0.01f;
         const float width = state.getRawParameterValue(ids[Width])->load() * 0.01f;
+
         const bool bypassed = state.getRawParameterValue(ids[Bypass])->load() > 0.5f;
+        if (!bypassed)
+        {
+            bassL.coefficients = dsp::IIR::Coefficients<float>::makeLowShelf(sampleRate, 110.0, 0.707, Decibels::decibelsToGain(bassDb));
+            bassR.coefficients = dsp::IIR::Coefficients<float>::makeLowShelf(sampleRate, 110.0, 0.707, Decibels::decibelsToGain(bassDb));
+            airL.coefficients = dsp::IIR::Coefficients<float>::makeHighShelf(sampleRate, 10500.0, 0.707, Decibels::decibelsToGain(airDb));
+            airR.coefficients = dsp::IIR::Coefficients<float>::makeHighShelf(sampleRate, 10500.0, 0.707, Decibels::decibelsToGain(airDb));
+        }
         double inSum = 0.0, outSum = 0.0, corrLR = 0.0, corrLL = 0.0, corrRR = 0.0;
         float inPk = 0.0f, outPk = 0.0f;
         const float lowCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 150.0f / (float)sampleRate);
@@ -125,6 +146,32 @@ public:
             if (!bypassed)
             {
                 left *= inputGain; right *= inputGain;
+                if (inputChannels > 0)
+                {
+                    left = bassL.processSample(left);
+                    left = airL.processSample(left);
+                }
+                if (inputChannels > 1)
+                {
+                    right = bassR.processSample(right);
+                    right = airR.processSample(right);
+                }
+                if (glue > 0.0001f)
+                {
+                    const float detector = jmax(std::abs(left), std::abs(right));
+                    const float detectorDb = Decibels::gainToDecibels(jmax(detector, 1.0e-8f));
+                    const float overThreshold = jmax(0.0f, detectorDb + 18.0f);
+                    const float ratio = 1.0f + 3.0f * glue;
+                    const float reductionDb = jmin(12.0f, overThreshold * (1.0f - 1.0f / ratio) * glue);
+                    const float gain = Decibels::decibelsToGain(-reductionDb);
+                    left *= gain; right *= gain;
+                }
+                if (color > 0.0001f)
+                {
+                    const float wet = 0.35f * color;
+                    left = left * (1.0f - wet) + (std::tanh(left * 1.5f) / 1.5f) * wet;
+                    right = right * (1.0f - wet) + (std::tanh(right * 1.5f) / 1.5f) * wet;
+                }
                 if (inputChannels > 1)
                 {
                     const float mid = 0.5f * (left + right);
@@ -160,6 +207,7 @@ public:
     bool hasEditor() const override { return true; }
 
 private:
+    dsp::IIR::Filter<float> bassL, bassR, airL, airR;
     double sampleRate = 44100.0, analysisSumSquares = 0.0, analysisLowSquares = 0.0;
     int analysisSamples = 0;
     float analysisPeakLinear = 0.0f, analysisLowState = 0.0f;
