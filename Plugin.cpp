@@ -69,6 +69,7 @@ public:
         sampleRate = sr;
         bassStateL = bassStateR = airStateL = airStateR = 0.0f;
         compressorEnvelope = 0.0f;
+        limiterGain = 1.0f;
         resetAnalysis();
         inputPeak.store(-100.0f); outputPeak.store(-100.0f);
         inputRms.store(-100.0f); outputRms.store(-100.0f);
@@ -79,6 +80,7 @@ public:
     {
         bassStateL = bassStateR = airStateL = airStateR = 0.0f;
         compressorEnvelope = 0.0f;
+        limiterGain = 1.0f;
         analysisRunning.store(false);
         analysisProgress.store(0.0f);
     }
@@ -117,6 +119,8 @@ public:
         const float airCoefficient = 1.0f - std::exp(-MathConstants<float>::twoPi * 10500.0f / (float)sampleRate);
         const float compressorAttack = std::exp(-1.0f / (0.010f * (float)sampleRate));
         const float compressorRelease = std::exp(-1.0f / (0.120f * (float)sampleRate));
+        const float limiterRelease = std::exp(-1.0f / (0.080f * (float)sampleRate));
+        const float limiterCeiling = Decibels::decibelsToGain(-1.0f);
         const float bassGain = Decibels::decibelsToGain(bassDb);
         const float airGain = Decibels::decibelsToGain(airDb);
 
@@ -152,16 +156,18 @@ public:
             if (!bypassed)
             {
                 left *= inputGain; right *= inputGain;
-                bassStateL += bassCoefficient * (left - bassStateL);
-                airStateL += airCoefficient * (left - airStateL);
-                left += bassStateL * (bassGain - 1.0f);
-                left += (left - airStateL) * (airGain - 1.0f);
+                const float dryLeft = left;
+                bassStateL += bassCoefficient * (dryLeft - bassStateL);
+                airStateL += airCoefficient * (dryLeft - airStateL);
+                left = dryLeft + bassStateL * (bassGain - 1.0f)
+                    + (dryLeft - airStateL) * (airGain - 1.0f);
                 if (inputChannels > 1)
                 {
-                    bassStateR += bassCoefficient * (right - bassStateR);
-                    airStateR += airCoefficient * (right - airStateR);
-                    right += bassStateR * (bassGain - 1.0f);
-                    right += (right - airStateR) * (airGain - 1.0f);
+                    const float dryRight = right;
+                    bassStateR += bassCoefficient * (dryRight - bassStateR);
+                    airStateR += airCoefficient * (dryRight - airStateR);
+                    right = dryRight + bassStateR * (bassGain - 1.0f)
+                        + (dryRight - airStateR) * (airGain - 1.0f);
                 }
                 if (glue > 0.0001f)
                 {
@@ -188,6 +194,14 @@ public:
                     left = mid + side; right = mid - side;
                 }
                 left *= outputGain; right *= outputGain;
+                const float samplePeak = jmax(std::abs(left), std::abs(right));
+                const float wantedLimiterGain = samplePeak > limiterCeiling
+                    ? limiterCeiling / samplePeak : 1.0f;
+                limiterGain = wantedLimiterGain < limiterGain
+                    ? wantedLimiterGain
+                    : wantedLimiterGain + limiterRelease * (limiterGain - wantedLimiterGain);
+                left *= limiterGain;
+                right *= limiterGain;
             }
             outSum += inputChannels > 1 ? 0.5 * ((double)left * left + (double)right * right) : (double)left * left;
             outPk = jmax(outPk, std::abs(left), std::abs(right));
@@ -217,7 +231,7 @@ public:
 
 private:
     float bassStateL = 0.0f, bassStateR = 0.0f, airStateL = 0.0f, airStateR = 0.0f;
-    float compressorEnvelope = 0.0f;
+    float compressorEnvelope = 0.0f, limiterGain = 1.0f;
     double sampleRate = 44100.0, analysisSumSquares = 0.0, analysisLowSquares = 0.0;
     int analysisSamples = 0;
     float analysisPeakLinear = 0.0f, analysisLowState = 0.0f;
